@@ -1,0 +1,6 @@
+{
+  "name": "Atelier — Dress Tutorial Search Engine",
+  "description": "AI-powered technical fashion deconstruction and dress tutorial search engine for fashion designers and pattern makers.",
+  "requestFramePermissions": ["camera"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

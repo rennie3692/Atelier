@@ -1,0 +1,133 @@
+export interface GlossaryTerm {
+  id: string;
+  term: string;
+  category: 'foundations' | 'pattern' | 'sewing' | 'fabrics';
+  plainEnglish: string;
+  whyItMatters: string;
+  beginnerTip: string;
+  iconName: string;
+  difficulty: 'Beginner' | 'Intermediate' | 'Advanced';
+}
+
+export const GLOSSARY_TERMS: GlossaryTerm[] = [
+  {
+    id: 'bias_cut',
+    term: 'Bias Cut (True 45° Bias)',
+    category: 'pattern',
+    plainEnglish: 'Cutting fabric diagonally across the grain at a 45-degree angle instead of straight up and down.',
+    whyItMatters: 'Woven fabric naturally stretches and drapes fluidly on the bias, hugging body curves like liquid silk without darts.',
+    beginnerTip: 'Always cut bias pieces in a single layer on a flat table (never folded), and let the sewn dress hang on a mannequin for 24 hours before hemming!',
+    iconName: 'Compass',
+    difficulty: 'Intermediate',
+  },
+  {
+    id: 'waist_stay',
+    term: 'Waist Stay (Grosgrain / Petersham)',
+    category: 'foundations',
+    plainEnglish: 'A sturdy internal ribbon sewn inside the dress at the natural waistline that hooks securely with a bra hook & eye.',
+    whyItMatters: 'It anchors heavy skirts and strapless tops to your hips/waist, preventing the dress from slipping down or pulling at delicate seams.',
+    beginnerTip: 'Use Petersham ribbon rather than regular polyester grosgrain, because Petersham can be iron-curved to match waist curves.',
+    iconName: 'Layers',
+    difficulty: 'Beginner',
+  },
+  {
+    id: 'stay_stitching',
+    term: 'Stay-Stitching',
+    category: 'sewing',
+    plainEnglish: 'A line of permanent regular machine stitches sewn just inside the seam allowance on curved or diagonal edges right after cutting.',
+    whyItMatters: 'Curved edges (like necklines and armholes) stretch out of shape quickly during handling. Stay-stitching freezes the shape.',
+    beginnerTip: 'Stitch at 1/8 inch (3mm) inside the seam line, immediately after lifting the cut piece from your table.',
+    iconName: 'Scissors',
+    difficulty: 'Beginner',
+  },
+  {
+    id: 'boning_channels',
+    term: 'Boning & Corselette Channels',
+    category: 'foundations',
+    plainEnglish: 'Flexible plastic, synthetic whalebone (Rigilene), or spiral steel rods encased in fabric tunnels inside the bodice.',
+    whyItMatters: 'It provides vertical tension so strapless and off-shoulder garments stay upright smoothly without creasing or collapsing at the waist.',
+    beginnerTip: 'For beginners, plastic Rigilene can be sewn directly through; for couture results, sew tubular casing and slide in synthetic whalebone tipped with tape.',
+    iconName: 'ShieldAlert',
+    difficulty: 'Intermediate',
+  },
+  {
+    id: 'horsehair_braid',
+    term: 'Horsehair Braid (Crinoline Hem Tape)',
+    category: 'sewing',
+    plainEnglish: 'A flexible, woven nylon mesh ribbon sewn into the bottom hem of skirts, sleeves, or peplums.',
+    whyItMatters: 'It gives dramatic flare, bouncy sculptural volume, and structural wave to hems without adding heavy weight.',
+    beginnerTip: 'Press horsehair braid into a curve with a warm steam iron before attaching to curved circle skirts!',
+    iconName: 'Sparkles',
+    difficulty: 'Beginner',
+  },
+  {
+    id: 'french_seams',
+    term: 'French Seams',
+    category: 'sewing',
+    plainEnglish: 'An enclosed seam method where you stitch first with wrong sides together, trim, then fold and stitch right sides together.',
+    whyItMatters: 'Completely hides raw fabric edges inside a tiny neat tube—essential for sheer organza, chiffon, and unlined luxury dresses.',
+    beginnerTip: 'Start sewing with WRONG sides facing each other at 1/4 inch, trim close to 1/8 inch, press, then sew with RIGHT sides facing at 1/4 inch.',
+    iconName: 'CheckCircle2',
+    difficulty: 'Beginner',
+  },
+  {
+    id: 'toile_muslin',
+    term: 'Toile / Muslin Mockup',
+    category: 'pattern',
+    plainEnglish: 'A practice prototype of your garment made from inexpensive unbleached cotton (muslin) before cutting your final expensive fabric.',
+    whyItMatters: 'Prevents tragic mistakes on costly silk or wool. Allows you to test fit, adjust dart placement, and mark design lines.',
+    beginnerTip: 'Never skip the toile for structured or fitted garments! Write fitting notes and seam adjustments directly on the muslin with a pencil.',
+    iconName: 'Tag',
+    difficulty: 'Beginner',
+  },
+  {
+    id: 'grainline',
+    term: 'Grainline & Crossgrain',
+    category: 'pattern',
+    plainEnglish: 'The direction of the threads woven into fabric. The lengthwise grain runs parallel to the finished edge (selvage) and has no stretch.',
+    whyItMatters: 'If pattern pieces are placed crookedly off-grain, the garment will twist around your legs or body when worn.',
+    beginnerTip: 'Measure with a ruler from both ends of the pattern grainline arrow to the fabric selvage edge to ensure they are exactly equal.',
+    iconName: 'Compass',
+    difficulty: 'Beginner',
+  },
+  {
+    id: 'understitching',
+    term: 'Understitching',
+    category: 'sewing',
+    plainEnglish: 'Stitching the seam allowances to the inner facing or lining very close to the seam line.',
+    whyItMatters: 'Keeps linings and facings from rolling outward and showing on the outside of necklines and armholes.',
+    beginnerTip: 'Press all seam allowances toward the lining first, then stitch from the right side of the lining 1/16 to 1/8 inch from the seam.',
+    iconName: 'Sliders',
+    difficulty: 'Beginner',
+  },
+  {
+    id: 'basque_waist',
+    term: 'Basque Waistline',
+    category: 'pattern',
+    plainEnglish: 'A bodice waistline that extends down in a pointed "V" or "U" shape below the natural waist over the hips.',
+    whyItMatters: 'Creates an elongated Victorian or Princess silhouette, drawing the eye down and creating dramatic skirt volume contrast.',
+    beginnerTip: 'Reinforce the inner point of the V with a small scrap of fusible interfacing so you can clip into the point cleanly without fraying.',
+    iconName: 'Sparkles',
+    difficulty: 'Intermediate',
+  },
+  {
+    id: 'invisible_zipper',
+    term: 'Invisible Zipper',
+    category: 'sewing',
+    plainEnglish: 'A zipper whose teeth roll inward and are concealed on the inside of the garment, leaving only a clean seam visible.',
+    whyItMatters: 'The standard closure for evening wear, fitted cocktail dresses, and clean couture backlines.',
+    beginnerTip: 'Use a special invisible zipper presser foot and gently unroll the zipper coil with your fingers as your needle glides right next to it.',
+    iconName: 'Scissors',
+    difficulty: 'Beginner',
+  },
+  {
+    id: 'duchess_satin',
+    term: 'Silk Duchess Satin',
+    category: 'fabrics',
+    plainEnglish: 'A heavy, sumptuous, high-thread-count woven silk with a low, lustrous sheen (rather than a cheap glassy shine).',
+    whyItMatters: 'Holds crisp architectural volume, pleats, and sculpted bodices better than softer satins like charmeuse.',
+    beginnerTip: 'Use microtex needles (size 70/10 or 80/12) and test your iron heat on a scrap—water droplets will leave watermarks!',
+    iconName: 'Layers',
+    difficulty: 'Intermediate',
+  },
+];
