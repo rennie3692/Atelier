@@ -4,7 +4,6 @@ import {
   ExternalLink,
   Bookmark,
   BookmarkCheck,
-  ShieldCheck,
   Sparkles,
   Layers,
   Scissors,
@@ -13,7 +12,6 @@ import {
   Clock,
   Youtube,
   RefreshCw,
-  Info,
 } from 'lucide-react';
 import {
   GarmentAnalysis,
@@ -29,8 +27,6 @@ interface TutorialSearchSectionProps {
   currentQuery: string;
   searchResults: TutorialVideo[];
   isSearching: boolean;
-  searchSource?: string;
-  quotaShieldNotice?: string;
   onCategoryChange: (category: TutorialCategory) => void;
   onExecuteSearch: (query: string, category: TutorialCategory) => void;
   onToggleBookmark: (video: TutorialVideo) => void;
@@ -48,8 +44,8 @@ const CATEGORY_TABS: {
 }[] = [
   {
     id: 'assembly',
-    label: 'Full Dress Assembly',
-    subtitle: 'Step-by-step garment order',
+    label: 'Full dress tutorial',
+    subtitle: 'Follow each step',
     icon: Scissors,
     activeClass: 'bg-gradient-to-r from-rose-700 to-rose-900 text-white shadow-md shadow-rose-900/20 border-rose-800',
     inactiveClass: 'bg-rose-50/50 hover:bg-rose-100/70 text-stone-800 border-rose-200/80',
@@ -57,8 +53,8 @@ const CATEGORY_TABS: {
   },
   {
     id: 'pattern',
-    label: 'Pattern Drafting',
-    subtitle: 'Flat slopers, slash & spread',
+    label: 'Make a pattern',
+    subtitle: 'Draw the pattern pieces',
     icon: Compass,
     activeClass: 'bg-gradient-to-r from-amber-600 to-amber-850 text-white shadow-md shadow-amber-900/20 border-amber-700',
     inactiveClass: 'bg-amber-50/50 hover:bg-amber-100/70 text-stone-800 border-amber-200/80',
@@ -66,8 +62,8 @@ const CATEGORY_TABS: {
   },
   {
     id: 'draping',
-    label: 'Draping',
-    subtitle: '3D muslin on dress form',
+    label: 'Shape the fabric',
+    subtitle: 'Pin fabric on a dress form',
     icon: Layers,
     activeClass: 'bg-gradient-to-r from-violet-700 to-violet-900 text-white shadow-md shadow-violet-900/20 border-violet-800',
     inactiveClass: 'bg-violet-50/50 hover:bg-violet-100/70 text-stone-800 border-violet-200/80',
@@ -75,8 +71,8 @@ const CATEGORY_TABS: {
   },
   {
     id: 'construction',
-    label: 'Sewing / Construction',
-    subtitle: 'Stays, boning, zippers & hems',
+    label: 'Sewing steps',
+    subtitle: 'Zippers, seams, and hems',
     icon: Sparkles,
     activeClass: 'bg-gradient-to-r from-emerald-700 to-emerald-900 text-white shadow-md shadow-emerald-900/20 border-emerald-800',
     inactiveClass: 'bg-emerald-50/50 hover:bg-emerald-100/70 text-stone-800 border-emerald-200/80',
@@ -91,8 +87,6 @@ export const TutorialSearchSection: React.FC<TutorialSearchSectionProps> = ({
   currentQuery,
   searchResults,
   isSearching,
-  searchSource,
-  quotaShieldNotice,
   onCategoryChange,
   onExecuteSearch,
   onToggleBookmark,
@@ -144,7 +138,7 @@ export const TutorialSearchSection: React.FC<TutorialSearchSectionProps> = ({
       {/* Decorative colored top line */}
       <div className="absolute top-0 left-0 right-0 h-1 bg-gradient-to-r from-rose-500 via-amber-500 via-violet-500 to-emerald-500" />
 
-      {/* Top Header & Quota Shield Badge */}
+      {/* Tutorial search heading */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-4 border-b border-stone-100">
         <div>
           <div className="flex items-center gap-2">
@@ -152,27 +146,17 @@ export const TutorialSearchSection: React.FC<TutorialSearchSectionProps> = ({
               <Youtube className="w-4 h-4 fill-current" />
             </div>
             <h3 className="font-couture text-2xl sm:text-3xl font-bold text-stone-900 tracking-wide">
-              Tutorial Video Library & Search
+              More sewing tutorials
             </h3>
           </div>
           <p className="text-xs sm:text-sm text-stone-500 mt-1">
-            Categorized tutorial discovery powered by tailored pattern & sewing queries.
+            Find videos for the parts and techniques you want to sew.
           </p>
         </div>
 
-        {/* Quota Shield Notice (Prominent Rule Safeguard) */}
-        <div className="flex items-center gap-2 bg-emerald-50 border border-emerald-200 px-3.5 py-2 rounded-xl text-emerald-950 text-xs font-tech shadow-2xs">
-          <ShieldCheck className="w-4 h-4 text-emerald-700 shrink-0" />
-          <div>
-            <span className="font-bold">ON-DEMAND QUOTA SHIELD: </span>
-            <span className="text-[11px] text-emerald-800">
-              Searches execute per-category on demand to protect YouTube quota.
-            </span>
-          </div>
-        </div>
       </div>
 
-      {/* 4 Categorized Tabs with Couture Jewel Palettes */}
+      {/* Tutorial types */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5 mt-5">
         {CATEGORY_TABS.map((tab) => {
           const Icon = tab.icon;
@@ -205,14 +189,14 @@ export const TutorialSearchSection: React.FC<TutorialSearchSectionProps> = ({
         })}
       </div>
 
-      {/* Active Category Description & Dual Query Selector */}
+      {/* Search wording and query */}
       {activeCategoryInfo && (
         <div className="mt-4 p-3.5 bg-stone-50 rounded-lg border border-stone-200">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 mb-2">
             <p className="text-xs text-stone-600 italic">
               {activeCategoryInfo.summary}
             </p>
-            {/* Academic vs Creator Query Switcher */}
+            {/* Choose simple or technical search wording */}
             <div className="inline-flex rounded-md border border-stone-300 bg-white p-0.5 shrink-0 self-start sm:self-auto">
               <button
                 type="button"
@@ -223,7 +207,7 @@ export const TutorialSearchSection: React.FC<TutorialSearchSectionProps> = ({
                     : 'text-stone-600 hover:text-stone-900'
                 }`}
               >
-                Colloquial Creator Query
+                Everyday words
               </button>
               <button
                 type="button"
@@ -234,7 +218,7 @@ export const TutorialSearchSection: React.FC<TutorialSearchSectionProps> = ({
                     : 'text-stone-600 hover:text-stone-900'
                 }`}
               >
-                Academic Textbook Query
+                Sewing terms
               </button>
             </div>
           </div>
@@ -247,7 +231,7 @@ export const TutorialSearchSection: React.FC<TutorialSearchSectionProps> = ({
                 type="text"
                 value={queryInput}
                 onChange={(e) => setQueryInput(e.target.value)}
-                placeholder="Refine YouTube search query..."
+                placeholder="Change the search words"
                 className="w-full pl-9 pr-3 py-2 text-xs sm:text-sm bg-white border border-stone-300 rounded-lg text-stone-900 focus:outline-none focus:ring-1 focus:ring-stone-800"
               />
             </div>
@@ -269,6 +253,28 @@ export const TutorialSearchSection: React.FC<TutorialSearchSectionProps> = ({
               )}
             </button>
           </form>
+          <div className="mt-3 flex flex-wrap gap-2" aria-label="Search refinements">
+            {[
+              'Similar neckline',
+              'Only the skirt',
+              'Gathered top',
+              'Easier for beginners',
+              'More similar videos',
+            ].map((refinement) => (
+              <button
+                key={refinement}
+                type="button"
+                onClick={() => {
+                  const refined = `${currentQuery} ${refinement.toLowerCase()} sewing tutorial`;
+                  setQueryInput(refined);
+                  onExecuteSearch(refined, activeCategory);
+                }}
+                className="px-2.5 py-1.5 rounded-full border border-stone-300 bg-white text-xs text-stone-700 hover:border-stone-500"
+              >
+                {refinement}
+              </button>
+            ))}
+          </div>
         </div>
       )}
 
@@ -277,44 +283,39 @@ export const TutorialSearchSection: React.FC<TutorialSearchSectionProps> = ({
         <div className="flex items-center justify-between mb-3">
           <div className="flex items-center gap-2">
             <span className="text-xs font-bold uppercase tracking-wider text-stone-700 font-tech">
-              Tutorial Results:
+              Tutorials:
             </span>
             <span className="text-xs text-stone-500 font-tech">
-              ({searchResults.length} videos found)
+              ({searchResults.length})
             </span>
           </div>
-          {quotaShieldNotice && (
-            <span className="text-[11px] text-stone-400 hidden md:block">
-              {quotaShieldNotice}
-            </span>
-          )}
         </div>
 
         {isSearching ? (
           <div className="py-12 text-center bg-stone-50 rounded-xl border border-stone-200">
             <div className="w-8 h-8 border-2 border-stone-900 border-t-transparent rounded-full animate-spin mx-auto mb-3" />
             <p className="text-sm font-medium text-stone-800">
-              Retrieving couture tutorials for "{queryInput}"...
+              Finding tutorials for "{queryInput}"...
             </p>
             <p className="text-xs text-stone-500 mt-1">
-              Matching pattern drafting, sewing techniques & creator guides
+              Looking for videos that show similar sewing steps
             </p>
           </div>
         ) : searchResults.length === 0 ? (
           <div className="py-12 text-center bg-stone-50 rounded-xl border border-dashed border-stone-300 p-6">
             <Youtube className="w-10 h-10 text-stone-400 mx-auto mb-2" />
             <p className="text-sm font-semibold text-stone-800">
-              Ready to find tutorials for {CATEGORY_TABS.find((t) => t.id === activeCategory)?.label}
+              Find videos about {CATEGORY_TABS.find((t) => t.id === activeCategory)?.label.toLowerCase()}
             </p>
             <p className="text-xs text-stone-500 max-w-md mx-auto mt-1 mb-4">
-              Tap the Search button above or choose a different category tab to execute an on-demand tutorial query.
+              Search now, or choose another type of sewing video above.
             </p>
             <button
               type="button"
               onClick={() => onExecuteSearch(queryInput || 'dress sewing tutorial', activeCategory)}
               className="px-4 py-2 bg-stone-900 text-white rounded-md text-xs font-medium hover:bg-stone-800 transition"
             >
-              Search Now (On-Demand)
+              Search now
             </button>
           </div>
         ) : (
@@ -330,12 +331,18 @@ export const TutorialSearchSection: React.FC<TutorialSearchSectionProps> = ({
                   <div>
                     {/* Thumbnail Container */}
                     <div className="relative aspect-video bg-stone-100 overflow-hidden">
-                      <img
-                        src={video.thumbnailUrl}
-                        alt={video.title}
-                        className="w-full h-full object-cover group-hover:scale-103 transition duration-300"
-                        loading="lazy"
-                      />
+                      {video.thumbnailUrl ? (
+                        <img
+                          src={video.thumbnailUrl}
+                          alt={video.title}
+                          className="w-full h-full object-cover group-hover:scale-103 transition duration-300"
+                          loading="lazy"
+                        />
+                      ) : (
+                        <div className="w-full h-full flex items-center justify-center bg-stone-100">
+                          <Youtube className="w-10 h-10 text-red-600" />
+                        </div>
+                      )}
                       <div className="absolute inset-0 bg-stone-950/20 group-hover:bg-stone-950/10 transition" />
 
                       {/* Play Overlay Button */}
@@ -361,7 +368,12 @@ export const TutorialSearchSection: React.FC<TutorialSearchSectionProps> = ({
 
                       {/* Category Badge */}
                       <div className="absolute top-1.5 left-1.5 bg-stone-900/80 text-white text-[10px] font-tech px-2 py-0.5 rounded backdrop-blur-xs uppercase font-medium">
-                        {video.category}
+                        {{
+                          assembly: 'Full dress',
+                          pattern: 'Pattern',
+                          draping: 'Shape fabric',
+                          construction: 'Sewing steps',
+                        }[video.category]}
                       </div>
 
                       {/* Bookmark Button */}
@@ -377,7 +389,7 @@ export const TutorialSearchSection: React.FC<TutorialSearchSectionProps> = ({
                             ? 'bg-amber-600 text-white'
                             : 'bg-stone-900/70 text-stone-200 hover:text-white hover:bg-stone-900'
                         }`}
-                        title={bookmarked ? 'Saved to Bookmarks' : 'Bookmark Tutorial'}
+                        title={bookmarked ? 'Remove saved tutorial' : 'Save tutorial'}
                       >
                         {bookmarked ? (
                           <BookmarkCheck className="w-4 h-4" />
@@ -395,6 +407,12 @@ export const TutorialSearchSection: React.FC<TutorialSearchSectionProps> = ({
                       <p className="text-xs text-stone-500 font-medium mt-1">
                         {video.channelTitle}
                       </p>
+                      {video.matchLevel === 'partial' && (
+                        <p className="mt-2 rounded-md bg-amber-50 px-2 py-1.5 text-[11px] text-amber-900">
+                          Similar, not exact{video.matchedFeatures?.length ? ` · Similar details: ${video.matchedFeatures.join(', ')}` : ''}
+                          {video.differentFeatures?.length ? ` · May differ: ${video.differentFeatures.join('; ')}` : ''}
+                        </p>
+                      )}
                       <p className="text-xs text-stone-600 line-clamp-2 mt-1.5 leading-relaxed">
                         {video.description}
                       </p>

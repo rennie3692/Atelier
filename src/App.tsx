@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import {
   loadProjects,
   saveProjects,
@@ -24,77 +24,46 @@ import {
   TutorialVideo,
   BookmarkedVideo,
 } from './types';
-import { SAMPLE_DESIGNS, SampleDesign } from './lib/sampleDesigns';
+import { SampleDesign } from './lib/sampleDesigns';
 import { Header } from './components/Header';
 import { UploadSection } from './components/UploadSection';
-import { DeconstructionView } from './components/DeconstructionView';
 import { TutorialSearchSection } from './components/TutorialSearchSection';
 import { BookmarksDrawer } from './components/BookmarksDrawer';
-import { ProjectsModal } from './components/ProjectsModal';
-import { BeginnerGuideBanner } from './components/BeginnerGuideBanner';
-import { GlossaryModal } from './components/GlossaryModal';
-import { AlertCircle, CheckCircle2, Scissors, Sparkles, BookOpen, Lightbulb } from 'lucide-react';
+import { AlertCircle } from 'lucide-react';
 
 export default function App() {
   const [projects, setProjects] = useState<AtelierProject[]>([]);
   const [activeProject, setActiveProject] = useState<AtelierProject | null>(null);
   const [isAnalyzing, setIsAnalyzing] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [textDescription, setTextDescription] = useState('');
 
   // Tutorial Search State
   const [activeCategory, setActiveCategory] = useState<TutorialCategory>('assembly');
   const [currentQuery, setCurrentQuery] = useState<string>('');
   const [searchResults, setSearchResults] = useState<TutorialVideo[]>([]);
   const [isSearching, setIsSearching] = useState(false);
-  const [searchSource, setSearchSource] = useState<string>('couture_curated');
-  const [quotaShieldNotice, setQuotaShieldNotice] = useState<string>('');
 
   // Modals & Drawers
   const [isBookmarksOpen, setIsBookmarksOpen] = useState(false);
-  const [isProjectsOpen, setIsProjectsOpen] = useState(false);
-  const [isGlossaryOpen, setIsGlossaryOpen] = useState(false);
+  const searchRequestRef = useRef<AbortController | null>(null);
 
   // Initialize Projects on Mount
   useEffect(() => {
     let loaded = loadProjects();
 
     if (loaded.length === 0) {
-      // First time initialization: seed with first sample design (Couture Basque Strapless Gown)
-      const defaultSample = SAMPLE_DESIGNS[0];
       const initialProject: AtelierProject = {
-        id: 'proj_default_seed',
-        title: 'Couture Basque Strapless Gown',
+        id: 'proj_' + Date.now().toString(36),
+        title: 'Untitled garment',
         createdAt: new Date().toISOString(),
         updatedAt: new Date().toISOString(),
-        images: [
-          {
-            id: 'img_sample_1',
-            name: 'basque_gown_croquis.svg',
-            dataUrl: defaultSample.thumbnailSvg,
-            mimeType: 'image/svg+xml',
-            sizeKb: 14,
-          },
-        ],
-        fabricNotes: defaultSample.fabricNotes,
-        analysis: defaultSample.analysis,
-        bookmarkedVideos: [
-          {
-            id: 'kiana_corset_dress',
-            title: 'Making a Dream Ballgown with a Boned Basque Bodice (Start to Finish)',
-            channelTitle: 'Kiana Bonollo',
-            description: 'Complete step by step process of drafting, cutting, boning, and sewing a voluminous basque waist evening dress.',
-            thumbnailUrl: 'https://images.unsplash.com/photo-1518895949257-7621c3c786d7?w=600&auto=format&fit=crop&q=80',
-            videoUrl: 'https://www.youtube.com/results?search_query=how+to+sew+strapless+corset+dress+tutorial',
-            category: 'assembly',
-            queryUsed: 'making a couture ballgown dress from scratch full tutorial',
-            duration: '28:14',
-            keyTechniques: ['Boning insertion', 'Basque point alignment', 'Full skirt gathering', 'Zipper setting'],
-            savedAt: new Date().toISOString(),
-            projectId: 'proj_default_seed',
-            designerNotes: 'Key inspiration for the internal corselette construction.',
-          },
-        ],
-        tags: defaultSample.analysis.styleTags,
+        images: [],
+        fabricNotes: '',
+        analysis: null,
+        bookmarkedVideos: [],
+        tags: [],
+        textDescription: '',
       };
 
       loaded = [initialProject];
@@ -102,9 +71,7 @@ export default function App() {
       setActiveProjectId(initialProject.id);
       setActiveProject(initialProject);
       setProjects(loaded);
-
-      // Trigger initial on-demand search query for this sample
-      triggerInitialCategorySearch(initialProject, 'assembly');
+      setTextDescription('');
       return;
     }
 
@@ -113,18 +80,8 @@ export default function App() {
     const current = loaded.find((p) => p.id === activeId) || loaded[0];
     setActiveProject(current);
     setActiveProjectId(current.id);
-
-    if (current?.analysis) {
-      triggerInitialCategorySearch(current, 'assembly');
-    }
+    setTextDescription(current.textDescription || '');
   }, []);
-
-  const triggerInitialCategorySearch = (proj: AtelierProject, cat: TutorialCategory) => {
-    if (!proj.analysis?.categoriesQueries) return;
-    const catQuery = proj.analysis.categoriesQueries[cat]?.creator || `${proj.analysis.garmentType} tutorial`;
-    setCurrentQuery(catQuery);
-    executeSearch(catQuery, cat);
-  };
 
   // Synchronize Active Project Changes to Storage
   const updateActiveProject = (updated: AtelierProject) => {
@@ -148,7 +105,8 @@ export default function App() {
 
   // Multimodal Gemini AI Deconstruction
   const handleAnalyzeGarment = async () => {
-    if (!activeProject || activeProject.images.length === 0) return;
+    if (!activeProject) return;
+    if (activeProject.images.length === 0 && !textDescription.trim()) return;
 
     setIsAnalyzing(true);
     setErrorMessage(null);
@@ -163,6 +121,7 @@ export default function App() {
             mimeType: img.mimeType,
           })),
           fabricNotes: activeProject.fabricNotes,
+          textDescription: textDescription.trim(),
         }),
       });
 
@@ -179,6 +138,7 @@ export default function App() {
         analysis: analysisResult,
         title: analysisResult.garmentType || activeProject.title,
         tags: analysisResult.styleTags || activeProject.tags,
+        textDescription: textDescription.trim(),
       };
 
       updateActiveProject(updatedProject);
@@ -231,6 +191,10 @@ export default function App() {
 
   // On-Demand Tutorial Search
   const executeSearch = async (query: string, category: TutorialCategory) => {
+    searchRequestRef.current?.abort();
+    const requestController = new AbortController();
+    searchRequestRef.current = requestController;
+
     setIsSearching(true);
     setCurrentQuery(query);
     setActiveCategory(category);
@@ -239,6 +203,7 @@ export default function App() {
       const res = await fetch('/api/search-tutorials', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
+        signal: requestController.signal,
         body: JSON.stringify({
           query,
           category,
@@ -252,31 +217,19 @@ export default function App() {
 
       const data = await res.json();
       setSearchResults(data.videos || []);
-      setSearchSource(data.source || 'couture_curated');
-      setQuotaShieldNotice(data.quotaShieldNotice || '');
-    } catch (err: any) {
+    } catch (err: unknown) {
+      if (err instanceof DOMException && err.name === 'AbortError') return;
       console.error('Search error:', err);
       setSearchResults([]);
     } finally {
-      setIsSearching(false);
+      if (searchRequestRef.current === requestController) {
+        setIsSearching(false);
+        searchRequestRef.current = null;
+      }
     }
   };
 
   // Handle Query Click from Deconstruction View
-  const handleComponentSearchQuery = (
-    query: string,
-    category: TutorialCategory,
-    componentName?: string
-  ) => {
-    executeSearch(query, category);
-
-    // Scroll smoothly to tutorial search section
-    const el = document.getElementById('tutorial-search-section');
-    if (el) {
-      el.scrollIntoView({ behavior: 'smooth' });
-    }
-  };
-
   // Bookmark Management
   const handleToggleBookmark = (video: TutorialVideo) => {
     if (!activeProject) return;
@@ -322,6 +275,7 @@ export default function App() {
     const newProj = createNewProject(title);
     setProjects(loadProjects());
     setActiveProject(newProj);
+    setTextDescription('');
     setSearchResults([]);
     setErrorMessage(null);
   };
@@ -331,11 +285,8 @@ export default function App() {
     if (target) {
       setActiveProjectId(id);
       setActiveProject(target);
-      if (target.analysis) {
-        triggerInitialCategorySearch(target, 'assembly');
-      } else {
-        setSearchResults([]);
-      }
+      setTextDescription(target.textDescription || '');
+      setSearchResults([]);
     }
   };
 
@@ -355,7 +306,14 @@ export default function App() {
     const remaining = deleteProjectFromStorage(id);
     setProjects(remaining);
     if (activeProject?.id === id) {
-      setActiveProject(remaining[0] || null);
+      const nextProject = remaining[0] || null;
+      setActiveProject(nextProject);
+      setTextDescription(nextProject?.textDescription || '');
+      setSearchResults([]);
+      setErrorMessage(null);
+      if (nextProject) {
+        setActiveProjectId(nextProject.id);
+      }
     }
   };
 
@@ -393,21 +351,13 @@ export default function App() {
     <div className="min-h-screen bg-[#FAFAF8] text-stone-900 flex flex-col selection:bg-stone-200">
       {/* Top Application Bar */}
       <Header
-        project={activeProject}
-        projectsCount={projects.length}
         bookmarksCount={activeProject.bookmarkedVideos?.length || 0}
-        onOpenProjects={() => setIsProjectsOpen(true)}
         onOpenBookmarks={() => setIsBookmarksOpen(true)}
-        onNewDesign={() => handleCreateNewProject()}
-        onRenameProject={(newTitle) => handleRenameProject(activeProject.id, newTitle)}
-        onOpenGlossary={() => setIsGlossaryOpen(true)}
+        onOpenSearch={() => document.getElementById('garment-search')?.scrollIntoView({ behavior: 'smooth' })}
       />
 
       {/* Main Studio Body */}
       <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 py-6 sm:py-8">
-        {/* Beginner Guide & Onboarding Roadmap */}
-        <BeginnerGuideBanner onOpenGlossary={() => setIsGlossaryOpen(true)} />
-
         {/* Error Alert Banner */}
         {errorMessage && (
           <div className="mb-6 p-4 bg-red-50 border border-red-200 rounded-xl flex items-start gap-3 text-red-900 text-xs sm:text-sm">
@@ -429,58 +379,16 @@ export default function App() {
         <UploadSection
           images={activeProject.images || []}
           fabricNotes={activeProject.fabricNotes || ''}
+          textDescription={textDescription}
           isAnalyzing={isAnalyzing}
           onImagesChange={handleImagesChange}
           onFabricNotesChange={handleFabricNotesChange}
+          onTextDescriptionChange={setTextDescription}
           onAnalyze={handleAnalyzeGarment}
           onLoadSample={handleLoadSample}
         />
 
-        {/* 2. Technical Fashion Deconstruction View */}
-        {activeProject.analysis ? (
-          <DeconstructionView
-            analysis={activeProject.analysis}
-            onUpdateAnalysis={(updated) => {
-              const updatedProj = { ...activeProject, analysis: updated };
-              updateActiveProject(updatedProj);
-            }}
-            onSearchQuery={handleComponentSearchQuery}
-            onOpenGlossary={() => setIsGlossaryOpen(true)}
-          />
-        ) : (
-          <div className="my-8 p-8 sm:p-10 text-center bg-gradient-to-b from-stone-50/80 to-white rounded-2xl border border-stone-200/90 shadow-sm relative overflow-hidden">
-            <div className="w-14 h-14 rounded-2xl bg-gradient-to-tr from-rose-500 via-amber-500 to-violet-600 text-white flex items-center justify-center mx-auto mb-4 shadow-md shadow-rose-900/15">
-              <Scissors className="w-7 h-7 -rotate-45" />
-            </div>
-            <h3 className="font-couture text-2xl sm:text-3xl font-bold text-stone-900 tracking-wide">
-              Ready for Haute Couture Deconstruction
-            </h3>
-            <p className="text-xs sm:text-sm text-stone-600 max-w-lg mx-auto mt-2 mb-5 leading-relaxed">
-              Upload your inspiration photos or croquis sketches above, or tap one of the 1-click Atelier Archetypes to deconstruct the dress into technical fashion components, closures, foundations, and tailored video searches.
-            </p>
-            <div className="inline-flex flex-wrap items-center justify-center gap-3 text-xs font-tech text-stone-700 bg-white px-4 py-2 rounded-xl border border-stone-200 shadow-2xs">
-              <span className="flex items-center gap-1.5 text-rose-700 font-bold">
-                <Sparkles className="w-3.5 h-3.5 text-amber-500" />
-                <span>Multimodal Vision AI</span>
-              </span>
-              <span>•</span>
-              <span className="flex items-center gap-1.5 text-stone-600">
-                <Lightbulb className="w-3.5 h-3.5 text-emerald-600" />
-                <span>Beginner-Friendly Sewing Tips</span>
-              </span>
-              <span>•</span>
-              <button
-                type="button"
-                onClick={() => setIsGlossaryOpen(true)}
-                className="text-stone-900 font-semibold underline hover:text-rose-700"
-              >
-                Browse Glossary
-              </button>
-            </div>
-          </div>
-        )}
-
-        {/* 3. Categorized Tutorial Search & Video Library */}
+        {/* Tutorial Search & Video Library */}
         {activeProject.analysis && (
           <div id="tutorial-search-section">
             <TutorialSearchSection
@@ -490,8 +398,6 @@ export default function App() {
               currentQuery={currentQuery}
               searchResults={searchResults}
               isSearching={isSearching}
-              searchSource={searchSource}
-              quotaShieldNotice={quotaShieldNotice}
               onCategoryChange={(cat) => setActiveCategory(cat)}
               onExecuteSearch={executeSearch}
               onToggleBookmark={handleToggleBookmark}
@@ -499,26 +405,6 @@ export default function App() {
           </div>
         )}
       </main>
-
-      {/* Studio Footer */}
-      <footer className="border-t border-stone-200 bg-white py-6 mt-12">
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 flex flex-col sm:flex-row items-center justify-between gap-4 text-xs text-stone-500 font-tech">
-          <div className="flex items-center gap-2">
-            <span className="font-couture text-base font-bold text-stone-800">ATELIER</span>
-            <span>• Dress Tutorial Search Engine for Fashion Designers & Pattern Makers</span>
-          </div>
-          <div className="flex items-center gap-3">
-            <span>Zero-DB Storage: localStorage (atelier_projects)</span>
-            <span>•</span>
-            <button
-              onClick={() => setIsProjectsOpen(true)}
-              className="text-stone-700 hover:text-stone-900 underline"
-            >
-              Manage Studio Projects
-            </button>
-          </div>
-        </div>
-      </footer>
 
       {/* Bookmarks Drawer */}
       <BookmarksDrawer
@@ -529,29 +415,6 @@ export default function App() {
         onUpdateBookmarkNotes={handleUpdateBookmarkNotes}
       />
 
-      {/* Projects Management Modal */}
-      <ProjectsModal
-        isOpen={isProjectsOpen}
-        onClose={() => setIsProjectsOpen(false)}
-        projects={projects}
-        activeProjectId={activeProject.id}
-        onSelectProject={handleSelectProject}
-        onCreateProject={handleCreateNewProject}
-        onRenameProject={handleRenameProject}
-        onDeleteProject={handleDeleteProject}
-        onExportJson={handleExportJson}
-        onImportJson={handleImportJson}
-      />
-
-      {/* Sewing & Couture Glossary Modal */}
-      <GlossaryModal
-        isOpen={isGlossaryOpen}
-        onClose={() => setIsGlossaryOpen(false)}
-        onSearchTerm={(query, category) => {
-          setIsGlossaryOpen(false);
-          handleComponentSearchQuery(query, category);
-        }}
-      />
     </div>
   );
 }

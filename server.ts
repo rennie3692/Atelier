@@ -48,38 +48,64 @@ app.get('/api/health', (req: Request, res: Response) => {
  */
 app.post('/api/analyze-garment', async (req: Request, res: Response): Promise<void> => {
   try {
-    const { images, fabricNotes } = req.body;
+    const { images, fabricNotes, textDescription } = req.body;
+    const hasTextDescription = typeof textDescription === 'string' && textDescription.trim().length > 0;
 
-    if (!Array.isArray(images) || images.length === 0) {
-      res.status(400).json({ error: 'Please provide at least one garment image (max 3).' });
+    if ((!Array.isArray(images) || images.length === 0) && !hasTextDescription) {
+      res.status(400).json({ error: 'Provide at least one garment image or a garment description.' });
       return;
     }
 
     const ai = getGemini();
 
     // Prepare image parts for Gemini 3.8 Flash
-    const contentParts: any[] = [];
+    const contentParts: Array<
+      | { inlineData: { mimeType: string; data: string } }
+      | { text: string }
+    > = [];
 
-    images.slice(0, 3).forEach((img: { dataUrl?: string; data?: string; mimeType?: string }, index: number) => {
-      let base64Data = img.data || '';
-      let mimeType = img.mimeType || 'image/jpeg';
+    if (Array.isArray(images)) {
+      images.slice(0, 3).forEach((img: { dataUrl?: string; data?: string; mimeType?: string }, index: number) => {
+        let base64Data = img.data || '';
+        let mimeType = img.mimeType || 'image/jpeg';
 
-      if (img.dataUrl && img.dataUrl.includes(',')) {
-        const parts = img.dataUrl.split(',');
-        const mimeMatch = parts[0].match(/:(.*?);/);
-        if (mimeMatch) mimeType = mimeMatch[1];
-        base64Data = parts[1];
-      }
+        if (img.dataUrl && img.dataUrl.includes(',')) {
+          const parts = img.dataUrl.split(',');
+          const mimeMatch = parts[0].match(/:(.*?);/);
+          if (mimeMatch) mimeType = mimeMatch[1];
+          if (parts[0].includes('base64')) {
+            base64Data = parts[1];
+          } else if (mimeType === 'image/svg+xml') {
+            try {
+              base64Data = Buffer.from(decodeURIComponent(parts[1]), 'utf8').toString('base64');
+            } catch {
+              base64Data = '';
+            }
+          } else {
+            base64Data = '';
+          }
+        }
 
-      if (base64Data) {
-        contentParts.push({
-          inlineData: {
-            mimeType,
-            data: base64Data,
-          },
-        });
-      }
-    });
+        const allowedMimeTypes = new Set(['image/jpeg', 'image/png', 'image/webp', 'image/heic', 'image/heif', 'image/svg+xml']);
+        if (base64Data && allowedMimeTypes.has(mimeType)) {
+          if (!/^[A-Za-z0-9+/]*={0,2}$/.test(base64Data) || base64Data.length > 12_000_000) {
+            return;
+          }
+          contentParts.push({
+            inlineData: {
+              mimeType,
+              data: base64Data,
+            },
+          });
+        }
+      });
+    }
+
+    if (hasTextDescription) {
+      contentParts.push({
+        text: `TEXT DESCRIPTION OF THE GARMENT:\n"${textDescription.trim().slice(0, 2000)}"`,
+      });
+    }
 
     if (contentParts.length === 0) {
       res.status(400).json({ error: 'No valid image data could be processed.' });
@@ -418,8 +444,18 @@ const CURATED_FASHION_VIDEOS: CuratedVideoEntry[] = [
 app.post('/api/search-tutorials', async (req: Request, res: Response): Promise<void> => {
   try {
     const { query, category, componentName } = req.body;
-    const cleanQuery = (query || 'dress sewing tutorial').trim();
-    const targetCategory = (category || 'assembly') as 'assembly' | 'pattern' | 'draping' | 'construction';
+    const validCategories = new Set(['assembly', 'pattern', 'draping', 'construction']);
+    if (typeof query !== 'string' || !query.trim()) {
+      res.status(400).json({ error: 'A tutorial search query is required.' });
+      return;
+    }
+    if (typeof category !== 'string' || !validCategories.has(category)) {
+      res.status(400).json({ error: 'A valid tutorial category is required.' });
+      return;
+    }
+
+    const cleanQuery = query.trim().slice(0, 240);
+    const targetCategory = category as 'assembly' | 'pattern' | 'draping' | 'construction';
 
     const youtubeApiKey = process.env.YOUTUBE_API_KEY;
 
@@ -445,13 +481,20 @@ app.post('/api/search-tutorials', async (req: Request, res: Response): Promise<v
                   item.snippet?.thumbnails?.high?.url ||
                   item.snippet?.thumbnails?.medium?.url ||
                   item.snippet?.thumbnails?.default?.url ||
-                  'https://images.unsplash.com/photo-1518895949257-7621c3c786d7?w=600',
+                  '',
                 videoUrl: `https://www.youtube.com/watch?v=${videoId}`,
                 embedUrl: `https://www.youtube.com/embed/${videoId}`,
                 category: targetCategory,
                 queryUsed: cleanQuery,
                 publishedAt: item.snippet?.publishedAt,
                 duration: '15-25 min',
+                matchLevel: 'partial',
+                matchedFeatures: cleanQuery
+                  .toLowerCase()
+                  .split(/\s+/)
+                  .filter((term: string) => term.length > 4)
+                  .slice(0, 4),
+                differentFeatures: ['Exact garment details may vary'],
               };
             });
 
@@ -470,48 +513,32 @@ app.post('/api/search-tutorials', async (req: Request, res: Response): Promise<v
       }
     }
 
-    // 2. Intelligent Haute Couture Tutorial Matcher (Guaranteed Fallback & Direct Search)
-    // Matches the query keywords with our verified high-authority fashion tutorial database
-    const searchTerms = cleanQuery.toLowerCase().split(/\s+/).filter((t: string) => t.length > 2);
-
-    const scoredVideos = CURATED_FASHION_VIDEOS.map((item) => {
-      let score = 0;
-      if (item.category === targetCategory) score += 5;
-
-      const fullText = (item.title + ' ' + item.description + ' ' + item.keywords.join(' ') + ' ' + item.keyTechniques.join(' ')).toLowerCase();
-
-      searchTerms.forEach((term: string) => {
-        if (fullText.includes(term)) score += 3;
-      });
-
-      return { item, score };
-    });
-
-    scoredVideos.sort((a, b) => b.score - a.score);
-
-    // Pick top matching videos (or category matches)
-    const matched = scoredVideos.slice(0, 6).map(({ item }) => {
-      // Dynamic direct YouTube search link for specific exact query
-      const encodedYtSearch = encodeURIComponent(cleanQuery);
-      return {
-        id: item.id,
-        title: item.title,
-        channelTitle: item.channelTitle,
-        description: item.description,
-        thumbnailUrl: item.thumbnailUrl,
-        videoUrl: `https://www.youtube.com/results?search_query=${encodedYtSearch}`,
-        embedUrl: undefined, // Opens in YouTube app / tab directly
-        category: item.category,
-        queryUsed: cleanQuery,
-        duration: item.duration,
-        keyTechniques: item.keyTechniques,
-      };
-    });
+    // 2. Honest direct-search fallback
+    // Without YouTube API credentials, do not present unverified sample metadata as real results.
+    const encodedYtSearch = encodeURIComponent(cleanQuery);
+    const directSearch = {
+      id: `youtube_search_${Date.now()}`,
+      title: `Search YouTube for “${cleanQuery}”`,
+      channelTitle: 'YouTube results',
+      description: 'Browse real sewing tutorials on YouTube. Exact matches are not guaranteed.',
+      thumbnailUrl: '',
+      videoUrl: `https://www.youtube.com/results?search_query=${encodedYtSearch}`,
+      embedUrl: undefined,
+      category: targetCategory,
+      queryUsed: cleanQuery,
+      matchLevel: 'partial',
+      matchedFeatures: cleanQuery
+        .toLowerCase()
+        .split(/\s+/)
+        .filter((term: string) => term.length > 4)
+        .slice(0, 4),
+      differentFeatures: ['Use the search results to compare actual garment features'],
+    };
 
     res.json({
-      videos: matched,
-      source: 'couture_curated',
-      quotaShieldNotice: 'Searches executed on-demand. Videos open in YouTube app/tab directly.',
+      videos: [directSearch],
+      source: 'youtube_direct',
+      quotaShieldNotice: 'YouTube API is not configured. Open real YouTube search results directly.',
     });
   } catch (err: any) {
     console.error('Error in /api/search-tutorials:', err);

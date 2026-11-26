@@ -124,9 +124,47 @@ export function importProjectsJson(jsonStr: string): AtelierProject[] {
   if (!Array.isArray(parsed)) {
     throw new Error('Imported JSON is not an array of projects');
   }
-  saveProjects(parsed);
-  if (parsed.length > 0) {
-    setActiveProjectId(parsed[0].id);
+
+  const imported = parsed.map((value, index) => {
+    if (!value || typeof value !== 'object') {
+      throw new Error(`Project ${index + 1} is not a valid object`);
+    }
+
+    const project = value as Partial<AtelierProject>;
+    if (typeof project.id !== 'string' || !project.id.trim()) {
+      throw new Error(`Project ${index + 1} has no valid id`);
+    }
+    if (typeof project.title !== 'string' || !project.title.trim()) {
+      throw new Error(`Project ${index + 1} has no valid title`);
+    }
+
+    return {
+      ...project,
+      title: project.title,
+      id: project.id,
+      createdAt: typeof project.createdAt === 'string' ? project.createdAt : new Date().toISOString(),
+      updatedAt: typeof project.updatedAt === 'string' ? project.updatedAt : new Date().toISOString(),
+      images: Array.isArray(project.images) ? project.images : [],
+      fabricNotes: typeof project.fabricNotes === 'string' ? project.fabricNotes : '',
+      analysis: project.analysis && typeof project.analysis === 'object' ? project.analysis : null,
+      bookmarkedVideos: Array.isArray(project.bookmarkedVideos) ? project.bookmarkedVideos : [],
+      tags: Array.isArray(project.tags)
+        ? project.tags.filter((tag): tag is string => typeof tag === 'string')
+        : [],
+    } as AtelierProject;
+  });
+
+  const ids = new Set<string>();
+  imported.forEach((project) => {
+    if (ids.has(project.id)) {
+      throw new Error(`Duplicate project id "${project.id}"`);
+    }
+    ids.add(project.id);
+  });
+
+  saveProjects(imported);
+  if (imported.length > 0) {
+    setActiveProjectId(imported[0].id);
   }
-  return parsed;
+  return imported;
 }

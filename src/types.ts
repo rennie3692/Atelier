@@ -76,6 +76,9 @@ export interface TutorialVideo {
   publishedAt?: string;
   keyTechniques?: string[];
   isBookmarked?: boolean;
+  matchLevel?: 'exact' | 'partial';
+  matchedFeatures?: string[];
+  differentFeatures?: string[];
 }
 
 export interface BookmarkedVideo extends TutorialVideo {
@@ -94,6 +97,7 @@ export interface AtelierProject {
   analysis: GarmentAnalysis | null;
   bookmarkedVideos: BookmarkedVideo[];
   tags: string[];
+  textDescription?: string;
 }
 
 export interface SearchTutorialsResponse {

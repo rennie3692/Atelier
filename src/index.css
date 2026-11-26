@@ -2,7 +2,7 @@
 
 @layer base {
   body {
-    font-family: 'Plus Jakarta Sans', system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+    font-family: 'Manrope', system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
     background-color: #FAFAF8;
     color: #1C1917;
     -webkit-font-smoothing: antialiased;
@@ -14,7 +14,7 @@
   }
 
   .font-tech {
-    font-family: 'Space Mono', monospace;
+    font-family: 'Manrope', system-ui, sans-serif;
   }
 }
 
