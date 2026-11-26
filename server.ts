@@ -3,11 +3,36 @@ import path from 'path';
 import dotenv from 'dotenv';
 import { GoogleGenAI } from '@google/genai';
 import { createServer as createViteServer } from 'vite';
+import { rateLimit } from 'express-rate-limit';
 
 dotenv.config();
 
 const app = express();
-const PORT = 3000;
+const PORT = Number(process.env.PORT) || 3000;
+
+if (process.env.NODE_ENV === 'production') {
+  app.set('trust proxy', 1);
+}
+
+const createApiRateLimiter = (limit: number, message: string) =>
+  rateLimit({
+    windowMs: 15 * 60 * 1000,
+    limit,
+    standardHeaders: true,
+    legacyHeaders: false,
+    handler: (_req, res) => {
+      res.status(429).json({ error: message });
+    },
+  });
+
+const analyzeRateLimiter = createApiRateLimiter(
+  10,
+  'Too many garment analyses. Please try again in 15 minutes.',
+);
+const tutorialSearchRateLimiter = createApiRateLimiter(
+  30,
+  'Too many tutorial searches. Please try again in 15 minutes.',
+);
 
 // Set payload limit to handle up to 3 compressed images smoothly
 app.use(express.json({ limit: '25mb' }));
@@ -46,7 +71,7 @@ app.get('/api/health', (req: Request, res: Response) => {
  * POST /api/analyze-garment
  * Multimodal AI Vision deconstruction for fashion designers & pattern makers.
  */
-app.post('/api/analyze-garment', async (req: Request, res: Response): Promise<void> => {
+app.post('/api/analyze-garment', analyzeRateLimiter, async (req: Request, res: Response): Promise<void> => {
   try {
     const { images, fabricNotes, textDescription } = req.body;
     const hasTextDescription = typeof textDescription === 'string' && textDescription.trim().length > 0;
@@ -441,7 +466,7 @@ const CURATED_FASHION_VIDEOS: CuratedVideoEntry[] = [
  * POST /api/search-tutorials
  * On-Demand Search (Quota Shield): Only executed when user taps category/component.
  */
-app.post('/api/search-tutorials', async (req: Request, res: Response): Promise<void> => {
+app.post('/api/search-tutorials', tutorialSearchRateLimiter, async (req: Request, res: Response): Promise<void> => {
   try {
     const { query, category, componentName } = req.body;
     const validCategories = new Set(['assembly', 'pattern', 'draping', 'construction']);
