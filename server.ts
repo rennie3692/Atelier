@@ -1,7 +1,7 @@
 import express, { Request, Response } from 'express';
 import path from 'path';
 import dotenv from 'dotenv';
-import { GoogleGenAI } from '@google/genai';
+import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
 import { createServer as createViteServer } from 'vite';
 import { rateLimit } from 'express-rate-limit';
 
@@ -10,9 +10,8 @@ dotenv.config();
 const app = express();
 const PORT = Number(process.env.PORT) || 3000;
 
-if (process.env.NODE_ENV === 'production') {
-  app.set('trust proxy', 1);
-}
+// Cloud Run and reverse proxies forward client IPs via X-Forwarded-For
+app.set('trust proxy', 1);
 
 const createApiRateLimiter = (limit: number, message: string) =>
   rateLimit({
@@ -26,8 +25,8 @@ const createApiRateLimiter = (limit: number, message: string) =>
   });
 
 const analyzeRateLimiter = createApiRateLimiter(
-  10,
-  'Too many garment analyses. Please try again in 15 minutes.',
+  20,
+  'Too many garment analyses in a short period. Please wait a few minutes and try again.',
 );
 const tutorialSearchRateLimiter = createApiRateLimiter(
   30,
@@ -37,6 +36,10 @@ const tutorialSearchRateLimiter = createApiRateLimiter(
 // Set payload limit to handle up to 3 compressed images smoothly
 app.use(express.json({ limit: '25mb' }));
 app.use(express.urlencoded({ extended: true, limit: '25mb' }));
+
+const GEMINI_VISION_MODELS = ['gemini-3.1-flash-lite', 'gemini-4-hydrogen'] as const;
+const GEMINI_ATTEMPT_TIMEOUT_MS = 18_000;
+const GEMINI_TOTAL_TIMEOUT_MS = 40_000;
 
 // Lazy initialization of Gemini client
 let geminiClient: GoogleGenAI | null = null;
@@ -49,6 +52,12 @@ function getGemini(): GoogleGenAI {
     geminiClient = new GoogleGenAI({
       apiKey,
       httpOptions: {
+        timeout: GEMINI_ATTEMPT_TIMEOUT_MS,
+        retryOptions: {
+          attempts: 2,
+          initialDelay: 0.5,
+          maxDelay: 1.5,
+        },
         headers: {
           'User-Agent': 'aistudio-build',
         },
@@ -58,12 +67,159 @@ function getGemini(): GoogleGenAI {
   return geminiClient;
 }
 
+const categoryQuerySchema = {
+  type: Type.OBJECT,
+  properties: {
+    academic: { type: Type.STRING },
+    creator: { type: Type.STRING },
+    summary: { type: Type.STRING },
+  },
+  required: ['academic', 'creator', 'summary'],
+};
+
+const garmentAnalysisResponseSchema = {
+  type: Type.OBJECT,
+  properties: {
+    garmentType: { type: Type.STRING },
+    silhouette: { type: Type.STRING },
+    imageTypeDetected: {
+      type: Type.STRING,
+      enum: ['croquis_sketch', 'technical_flat', 'garment_photo', 'runway_shot'],
+    },
+    isSketch: { type: Type.BOOLEAN },
+    sketchSafeguardNotes: { type: Type.STRING },
+    closureRecommendations: {
+      type: Type.OBJECT,
+      properties: {
+        recommendedType: { type: Type.STRING },
+        placement: { type: Type.STRING },
+        reasoning: { type: Type.STRING },
+      },
+      required: ['recommendedType', 'placement', 'reasoning'],
+    },
+    foundationRecommendations: {
+      type: Type.ARRAY,
+      items: {
+        type: Type.OBJECT,
+        properties: {
+          id: { type: Type.STRING },
+          title: { type: Type.STRING },
+          reason: { type: Type.STRING },
+          recommendedMaterials: { type: Type.STRING },
+          urgency: { type: Type.STRING, enum: ['essential', 'recommended', 'optional'] },
+          patternDraftingTip: { type: Type.STRING },
+        },
+        required: ['id', 'title', 'reason', 'recommendedMaterials', 'urgency', 'patternDraftingTip'],
+      },
+    },
+    components: {
+      type: Type.ARRAY,
+      items: {
+        type: Type.OBJECT,
+        properties: {
+          id: { type: Type.STRING },
+          name: { type: Type.STRING },
+          category: {
+            type: Type.STRING,
+            enum: [
+              'bodice_neckline',
+              'sleeves',
+              'waist_fit',
+              'skirt_silhouette',
+              'closures',
+              'hem_finishes',
+              'drapes_pleats',
+              'foundation',
+            ],
+          },
+          description: { type: Type.STRING },
+          academicQuery: { type: Type.STRING },
+          creatorQuery: { type: Type.STRING },
+          fabricBehaviorAdvice: { type: Type.STRING },
+          skillLevel: {
+            type: Type.STRING,
+            enum: ['Beginner', 'Intermediate', 'Advanced', 'Couture Master'],
+          },
+          detectedSeamsOrDetails: {
+            type: Type.ARRAY,
+            items: { type: Type.STRING },
+          },
+        },
+        required: [
+          'id',
+          'name',
+          'category',
+          'description',
+          'academicQuery',
+          'creatorQuery',
+          'fabricBehaviorAdvice',
+          'skillLevel',
+          'detectedSeamsOrDetails',
+        ],
+      },
+    },
+    categoriesQueries: {
+      type: Type.OBJECT,
+      properties: {
+        assembly: categoryQuerySchema,
+        pattern: categoryQuerySchema,
+        draping: categoryQuerySchema,
+        construction: categoryQuerySchema,
+      },
+      required: ['assembly', 'pattern', 'draping', 'construction'],
+    },
+    styleTags: { type: Type.ARRAY, items: { type: Type.STRING } },
+    recommendedFabrics: { type: Type.ARRAY, items: { type: Type.STRING } },
+    estimatedDifficulty: {
+      type: Type.STRING,
+      enum: ['Beginner', 'Intermediate', 'Advanced', 'Couture'],
+    },
+    summaryObservations: { type: Type.STRING },
+  },
+  required: [
+    'garmentType',
+    'silhouette',
+    'imageTypeDetected',
+    'isSketch',
+    'closureRecommendations',
+    'foundationRecommendations',
+    'components',
+    'categoriesQueries',
+    'styleTags',
+    'recommendedFabrics',
+    'estimatedDifficulty',
+    'summaryObservations',
+  ],
+};
+
+function isRetryableModelError(err: any): boolean {
+  const status = Number(err?.status || err?.code) || 0;
+  const msg = typeof err?.message === 'string' ? err.message : '';
+  return (
+    status === 503 ||
+    status === 500 ||
+    status === 502 ||
+    status === 504 ||
+    status === 404 ||
+    err?.name === 'AbortError' ||
+    /UNAVAILABLE|DEADLINE_EXCEEDED|INTERNAL|NOT_FOUND|timeout|high demand/i.test(msg)
+  );
+}
+
+function getValidYouTubeApiKey(): string | null {
+  const key = (process.env.YOUTUBE_API_KEY || '').trim();
+  if (!key || key === 'MY_YOUTUBE_API_KEY' || key === 'YOUR_YOUTUBE_API_KEY' || key.length < 15) {
+    return null;
+  }
+  return key;
+}
+
 // Health check endpoint
 app.get('/api/health', (req: Request, res: Response) => {
   res.json({
     status: 'ok',
     hasGeminiKey: Boolean(process.env.GEMINI_API_KEY),
-    hasYouTubeKey: Boolean(process.env.YOUTUBE_API_KEY),
+    hasYouTubeKey: Boolean(getValidYouTubeApiKey()),
   });
 });
 
@@ -72,403 +228,510 @@ app.get('/api/health', (req: Request, res: Response) => {
  * Multimodal AI Vision deconstruction for fashion designers & pattern makers.
  */
 app.post('/api/analyze-garment', analyzeRateLimiter, async (req: Request, res: Response): Promise<void> => {
-  try {
-    const { images, fabricNotes, textDescription } = req.body;
-    const hasTextDescription = typeof textDescription === 'string' && textDescription.trim().length > 0;
+  const startedAt = Date.now();
+  const routeController = new AbortController();
+  const totalTimeoutId = setTimeout(
+    () => routeController.abort(new Error('GEMINI_TIMEOUT')),
+    GEMINI_TOTAL_TIMEOUT_MS,
+  );
 
-    if ((!Array.isArray(images) || images.length === 0) && !hasTextDescription) {
+  const handleClientClose = () => {
+    if (!res.writableEnded) {
+      routeController.abort(new Error('CLIENT_DISCONNECTED'));
+    }
+  };
+  req.on('close', handleClientClose);
+
+  try {
+    const { images, fabricNotes, textDescription, clarifications } = req.body ?? {};
+    const hasTextDescription = typeof textDescription === 'string' && textDescription.trim().length > 0;
+    const hasImagesArray = Array.isArray(images) && images.length > 0;
+    const clarificationList: Array<{ question: string; answer: string }> = Array.isArray(clarifications)
+      ? clarifications
+          .filter(
+            (item: any) =>
+              item &&
+              typeof item.question === 'string' &&
+              typeof item.answer === 'string' &&
+              item.answer.trim().length > 0,
+          )
+          .slice(0, 6)
+          .map((item: { question: string; answer: string }) => ({
+            question: item.question.trim().slice(0, 140),
+            answer: item.answer.trim().slice(0, 140),
+          }))
+      : [];
+
+    if (!hasImagesArray && !hasTextDescription) {
       res.status(400).json({ error: 'Provide at least one garment image or a garment description.' });
       return;
     }
 
     const ai = getGemini();
 
-    // Prepare image parts for Gemini 3.8 Flash
     const contentParts: Array<
       | { inlineData: { mimeType: string; data: string } }
       | { text: string }
     > = [];
 
-    if (Array.isArray(images)) {
-      images.slice(0, 3).forEach((img: { dataUrl?: string; data?: string; mimeType?: string }, index: number) => {
-        let base64Data = img.data || '';
-        let mimeType = img.mimeType || 'image/jpeg';
+    const allowedMimeTypes = new Set([
+      'image/jpeg',
+      'image/png',
+      'image/webp',
+      'image/heic',
+      'image/heif',
+    ]);
+    let validImageCount = 0;
 
-        if (img.dataUrl && img.dataUrl.includes(',')) {
-          const parts = img.dataUrl.split(',');
-          const mimeMatch = parts[0].match(/:(.*?);/);
-          if (mimeMatch) mimeType = mimeMatch[1];
-          if (parts[0].includes('base64')) {
-            base64Data = parts[1];
-          } else if (mimeType === 'image/svg+xml') {
-            try {
-              base64Data = Buffer.from(decodeURIComponent(parts[1]), 'utf8').toString('base64');
-            } catch {
-              base64Data = '';
-            }
+    if (hasImagesArray) {
+      images.slice(0, 3).forEach((img: { dataUrl?: string; data?: string; mimeType?: string }) => {
+        let base64Data = typeof img?.data === 'string' ? img.data : '';
+        let mimeType = typeof img?.mimeType === 'string' ? img.mimeType.toLowerCase() : 'image/jpeg';
+
+        if (typeof img?.dataUrl === 'string' && img.dataUrl.includes(',')) {
+          const commaIndex = img.dataUrl.indexOf(',');
+          const header = img.dataUrl.slice(0, commaIndex);
+          const payload = img.dataUrl.slice(commaIndex + 1);
+          const mimeMatch = header.match(/data:([^;]+);/i);
+          if (mimeMatch) mimeType = mimeMatch[1].toLowerCase();
+          if (header.toLowerCase().includes('base64')) {
+            base64Data = payload;
           } else {
             base64Data = '';
           }
         }
 
-        const allowedMimeTypes = new Set(['image/jpeg', 'image/png', 'image/webp', 'image/heic', 'image/heif', 'image/svg+xml']);
-        if (base64Data && allowedMimeTypes.has(mimeType)) {
-          if (!/^[A-Za-z0-9+/]*={0,2}$/.test(base64Data) || base64Data.length > 12_000_000) {
-            return;
-          }
+        if (mimeType === 'image/jpg') {
+          mimeType = 'image/jpeg';
+        }
+
+        const sanitizedBase64 = base64Data.replace(/\s+/g, '');
+        if (
+          sanitizedBase64 &&
+          allowedMimeTypes.has(mimeType) &&
+          sanitizedBase64.length <= 12_000_000 &&
+          /^[A-Za-z0-9+/]*={0,2}$/.test(sanitizedBase64)
+        ) {
           contentParts.push({
             inlineData: {
               mimeType,
-              data: base64Data,
+              data: sanitizedBase64,
             },
           });
+          validImageCount += 1;
         }
       });
     }
 
-    if (hasTextDescription) {
-      contentParts.push({
-        text: `TEXT DESCRIPTION OF THE GARMENT:\n"${textDescription.trim().slice(0, 2000)}"`,
+    if (hasImagesArray && validImageCount === 0 && !hasTextDescription) {
+      res.status(400).json({
+        error: 'The uploaded image format could not be read. Please use a JPG, PNG, or WebP photo.',
       });
-    }
-
-    if (contentParts.length === 0) {
-      res.status(400).json({ error: 'No valid image data could be processed.' });
       return;
     }
 
-    const promptText = `
-You are the world's foremost Haute Couture Master Pattern Maker, Senior Fashion Technologist, and Draping Expert.
-Analyze the provided dress image(s) (which may be a hand-drawn fashion croquis sketch, 2D technical flat, runway photograph, or finished garment) and optional fabric context.
-
-FABRIC CONTEXT PROVIDED BY DESIGNER:
-"${fabricNotes || 'No specific fabric specified by designer. Infer ideal standard woven/knit behaviors.'}"
-
-MANDATORY RULES & FASHION ENGINEERING PROTOCOLS:
-1. DETECT IMAGE TYPE:
-   Identify whether the input is a 'croquis_sketch', 'technical_flat', 'garment_photo', or 'runway_shot'.
-
-2. FASHION SKETCH SAFEGUARD:
-   If the image is a sketch or hand-drawn croquis:
-   - You MUST distinguish artistic stylization lines (e.g. cross-hatching, movement streaks, shading shadows) from true physical pattern seamlines.
-   - Specifically call out necessary closure placements (e.g., invisible center back zipper, side seam zip, button placket, corset lace-up) needed to get in and out of the garment based on human anatomy and fabric elasticity.
-   - Highlight any missing physical realities (e.g. bust darting or ease necessary for non-stretch woven).
-
-3. HIDDEN FOUNDATION DETECTION:
-   Check whether the silhouette requires internal structural foundations:
-   - Strapless gown, sweetheart bodice, or basque waist -> Trigger Waist Stay (Petersham grosgrain ribbon anchored to side seams to transfer skirt weight to pelvic bones) AND Inner Boned Corselette/Bustier (spiral steel / synthetic whalebone with cotton coutil).
-   - Plunge neckline / deep V -> Trigger Plunge wire bridge, silicone stay tape, or nude power mesh insert.
-   - Voluminous or bell skirt -> Trigger Horsehair Braid Hem Stiffening (2" to 3" crinoline braid) and petticoat tiering.
-   - Bias cut slip -> Trigger Neckline and armscye stay tape + 24-hour gravity hanging before hemming.
-   Always provide actionable, technical recommendations for these foundations.
-
-4. COMPONENT DECONSTRUCTION:
-   Break down the dress into 4-7 key technical components (e.g., Bodice/Neckline, Sleeves, Waist/Fit, Skirt/Silhouette, Closures, Hem Finishes, Draping/Pleating).
-   For EACH component:
-   - Name & Category
-   - Technical description
-   - Fabric behavior advice (how the designer's fabric behaves here)
-   - Skill level (Beginner, Intermediate, Advanced, Couture Master)
-   - Dual Queries:
-     * academicQuery: formal textbook phrasing for flat pattern drafting & trade terminology (e.g., "flat pattern drafting strapless basque waist bodice")
-     * creatorQuery: colloquial search phrase used by modern DIY creators and sewing YouTubers (e.g., "how to sew strapless corset dress tutorial step by step")
-
-5. CATEGORIES DUAL QUERIES:
-   Produce tailored dual queries for the 4 core tutorial tracks:
-   - "Full Dress Assembly"
-   - "Pattern Drafting"
-   - "Draping"
-   - "Sewing/Construction"
-
-6. RESPONSE FORMAT:
-   Return ONLY a valid JSON object strictly matching this schema:
-{
-  "garmentType": "string (e.g., Strapless Basque Evening Gown)",
-  "silhouette": "string (e.g., Fitted Basque Bodice with Pleated Ballgown Skirt)",
-  "imageTypeDetected": "croquis_sketch" | "technical_flat" | "garment_photo" | "runway_shot",
-  "isSketch": boolean,
-  "sketchSafeguardNotes": "string detailing artistic shading vs seams and closure realities",
-  "closureRecommendations": {
-    "recommendedType": "string",
-    "placement": "string",
-    "reasoning": "string"
-  },
-  "foundationRecommendations": [
-    {
-      "id": "string",
-      "title": "string (e.g. Internal Waist Stay (Petersham Ribbon))",
-      "reason": "string",
-      "recommendedMaterials": "string",
-      "urgency": "essential" | "recommended" | "optional",
-      "patternDraftingTip": "string"
+    if (hasTextDescription) {
+      contentParts.push({
+        text: `USER NOTES / DESCRIPTION:\n"${textDescription.trim().slice(0, 2000)}"`,
+      });
     }
-  ],
-  "components": [
-    {
-      "id": "string",
-      "name": "string",
-      "category": "bodice_neckline" | "sleeves" | "waist_fit" | "skirt_silhouette" | "closures" | "hem_finishes" | "drapes_pleats" | "foundation",
-      "description": "string",
-      "academicQuery": "string",
-      "creatorQuery": "string",
-      "fabricBehaviorAdvice": "string",
-      "skillLevel": "Beginner" | "Intermediate" | "Advanced" | "Couture Master",
-      "detectedSeamsOrDetails": ["string", "string"]
-    }
-  ],
-  "categoriesQueries": {
-    "assembly": { "academic": "string", "creator": "string", "summary": "string" },
-    "pattern": { "academic": "string", "creator": "string", "summary": "string" },
-    "draping": { "academic": "string", "creator": "string", "summary": "string" },
-    "construction": { "academic": "string", "creator": "string", "summary": "string" }
-  },
-  "styleTags": ["string", "string", "string"],
-  "recommendedFabrics": ["string", "string"],
-  "estimatedDifficulty": "Beginner" | "Intermediate" | "Advanced" | "Couture",
-  "summaryObservations": "string"
-}
-`;
+
+    const clarificationBlock =
+      clarificationList.length > 0
+        ? `\nUSER CLARIFICATIONS (PRIORITIZE THESE IN YOUR SEARCH QUERIES):\n${clarificationList
+            .map((c) => `- ${c.question}: ${c.answer}`)
+            .join('\n')}\n`
+        : '';
+
+    const promptText = `You are a master pattern maker and sewing technologist.
+Analyze the provided garment photo(s) and/or description accurately.
+
+FABRIC OR USER CONTEXT:
+"${typeof fabricNotes === 'string' && fabricNotes.trim() ? fabricNotes.trim().slice(0, 500) : 'Infer from the visible garment.'}"
+${clarificationBlock}
+INSTRUCTIONS:
+1. Identify the exact garment visible (do NOT assume it is a dress if it is a top, skirt, blouse, jacket, pants, etc.).
+2. Break the garment into 3-5 key construction components (bodice/neckline, sleeves, waist/fit, skirt/lower silhouette, closures, hems, or pleats/gathers).
+3. For each of the 4 tutorial categories (assembly, pattern, draping, construction), generate concise, accurate YouTube search phrases tailored specifically to the garment visible and any user clarifications (for example, if the user asked to focus on sleeves, focus the queries on that exact sleeve construction):
+   - creator: natural everyday YouTube search phrase (e.g., "puff sleeve linen blouse sewing tutorial", "gathered midi skirt sewing tutorial")
+   - academic: formal pattern drafting / technical sewing search phrase
+   - summary: one short plain-language sentence explaining what to look for.
+4. Keep descriptions concise and practical.`;
 
     contentParts.push({ text: promptText });
 
-    const response = await ai.models.generateContent({
-      model: 'gemini-3.8-flash',
-      contents: {
-        parts: contentParts,
-      },
-      config: {
-        responseMimeType: 'application/json',
-      },
-    });
+    let responseText = '';
+    let usedModel = '';
+    let lastError: unknown = null;
 
-    const rawText = response.text || '{}';
+    for (const model of GEMINI_VISION_MODELS) {
+      if (routeController.signal.aborted) break;
+
+      const attemptController = new AbortController();
+      const attemptTimeout = setTimeout(
+        () => attemptController.abort(new Error('GEMINI_ATTEMPT_TIMEOUT')),
+        GEMINI_ATTEMPT_TIMEOUT_MS,
+      );
+      const onRouteAbort = () => attemptController.abort(routeController.signal.reason);
+      routeController.signal.addEventListener('abort', onRouteAbort, { once: true });
+
+      const attemptStart = Date.now();
+      try {
+        console.log(
+          `[ATELIER] /api/analyze-garment attempt: model=${model}, images=${validImageCount}, hasText=${hasTextDescription}`,
+        );
+
+        const response = await ai.models.generateContent({
+          model,
+          contents: {
+            parts: contentParts,
+          },
+          config: {
+            responseMimeType: 'application/json',
+            responseSchema: garmentAnalysisResponseSchema,
+            thinkingConfig:
+              model === 'gemini-4-hydrogen'
+                ? { thinkingLevel: ThinkingLevel.LOW }
+                : { thinkingLevel: ThinkingLevel.MINIMAL },
+            abortSignal: attemptController.signal,
+          },
+        });
+
+        const text = (response.text || '').trim();
+        if (!text) {
+          throw new Error('The vision model returned an empty response.');
+        }
+
+        responseText = text;
+        usedModel = model;
+        console.log(
+          `[ATELIER] /api/analyze-garment model=${model} responded in ${Date.now() - attemptStart}ms`,
+        );
+        break;
+      } catch (modelErr: any) {
+        lastError = modelErr;
+        const modelStatus = Number(modelErr?.status || modelErr?.code) || 500;
+        console.warn(
+          `[ATELIER] /api/analyze-garment model=${model} failed in ${Date.now() - attemptStart}ms (status=${modelStatus}):`,
+          modelErr?.message || String(modelErr),
+        );
+
+        // Fail fast on non-retryable client/auth/quota errors
+        if (!isRetryableModelError(modelErr)) {
+          throw modelErr;
+        }
+      } finally {
+        clearTimeout(attemptTimeout);
+        routeController.signal.removeEventListener('abort', onRouteAbort);
+      }
+    }
+
+    if (!responseText) {
+      throw lastError || new Error('Garment image analysis could not be completed.');
+    }
+
     let analysis;
     try {
-      analysis = JSON.parse(rawText);
-    } catch (parseErr) {
-      // Fallback in case response had surrounding markdown backticks
-      const cleaned = rawText.replace(/```json/g, '').replace(/```/g, '').trim();
+      analysis = JSON.parse(responseText);
+    } catch {
+      const cleaned = responseText.replace(/^```json\s*/i, '').replace(/```$/i, '').trim();
       analysis = JSON.parse(cleaned);
     }
 
+    console.log(
+      `[ATELIER] /api/analyze-garment success via ${usedModel} in ${Date.now() - startedAt}ms: garmentType="${analysis.garmentType || 'unknown'}"`,
+    );
+
     res.json(analysis);
   } catch (err: any) {
-    console.error('Error analyzing garment with Gemini:', err);
+    const elapsedMs = Date.now() - startedAt;
+    const rawMessage = typeof err?.message === 'string' ? err.message : String(err || 'Unknown error');
+    const statusCode = Number(err?.status || err?.code) || 500;
+
+    console.error(
+      `[ATELIER] /api/analyze-garment failed in ${elapsedMs}ms (status=${statusCode}):`,
+      rawMessage,
+    );
+
+    if (res.writableEnded) return;
+
+    if (
+      routeController.signal.aborted &&
+      (routeController.signal.reason as Error | undefined)?.message === 'CLIENT_DISCONNECTED'
+    ) {
+      return;
+    }
+
+    if (
+      statusCode === 503 ||
+      rawMessage.includes('UNAVAILABLE') ||
+      rawMessage.toLowerCase().includes('high demand')
+    ) {
+      res.status(503).json({
+        error: 'Gemini vision is temporarily busy due to high demand. Your photo is still attached—please try again in a moment.',
+      });
+      return;
+    }
+
+    if (
+      err?.name === 'AbortError' ||
+      rawMessage.includes('GEMINI_TIMEOUT') ||
+      rawMessage.includes('GEMINI_ATTEMPT_TIMEOUT') ||
+      rawMessage.toLowerCase().includes('timeout')
+    ) {
+      res.status(504).json({
+        error: 'Garment image analysis timed out. Your photo is still attached—please try again.',
+      });
+      return;
+    }
+
+    if (
+      statusCode === 401 ||
+      statusCode === 403 ||
+      rawMessage.includes('API_KEY_INVALID') ||
+      rawMessage.includes('PERMISSION_DENIED') ||
+      rawMessage.includes('GEMINI_API_KEY')
+    ) {
+      res.status(502).json({
+        error: 'Image analysis could not authenticate with Gemini. Check your API key in Settings > Secrets.',
+      });
+      return;
+    }
+
+    if (statusCode === 429 || rawMessage.includes('RESOURCE_EXHAUSTED')) {
+      res.status(429).json({
+        error: 'Gemini API rate limit or quota was reached. Please wait a moment and try again.',
+      });
+      return;
+    }
+
+    if (statusCode === 404 || rawMessage.includes('NOT_FOUND')) {
+      res.status(502).json({
+        error: 'The configured Gemini vision model is currently unavailable. Please try again.',
+      });
+      return;
+    }
+
+    if (statusCode === 400 || rawMessage.includes('INVALID_ARGUMENT')) {
+      res.status(400).json({
+        error: 'The uploaded garment image could not be processed. Try another JPG, PNG, or WebP photo.',
+      });
+      return;
+    }
+
     res.status(500).json({
-      error: err.message || 'Failed to deconstruct garment image with fashion vision AI.',
+      error: 'Garment image analysis failed. Please try again.',
     });
+  } finally {
+    clearTimeout(totalTimeoutId);
+    req.off('close', handleClientClose);
   }
 });
 
-/**
- * Curated high-authority fashion tutorial creators and verified video library
- * Provides verified YouTube IDs, real video thumbnails, and precise tutorial categories.
- */
-interface CuratedVideoEntry {
-  id: string;
-  title: string;
-  channelTitle: string;
-  description: string;
-  thumbnailUrl: string;
-  category: 'assembly' | 'pattern' | 'draping' | 'construction';
-  keywords: string[];
-  duration: string;
-  keyTechniques: string[];
+const SEWING_INTENT_REGEX =
+  /\b(sew|sewing|pattern|draft|drafting|drap|draping|tutorial|diy|how to make|tailor|stitch|hem|zipper|corset|sloper|bodice)\b/i;
+
+const CATEGORY_SUFFIX: Record<'assembly' | 'pattern' | 'draping' | 'construction', string> = {
+  assembly: 'sewing tutorial',
+  pattern: 'pattern drafting tutorial',
+  draping: 'draping tutorial',
+  construction: 'sewing steps tutorial',
+};
+
+const TRAILING_CATEGORY_SUFFIX_REGEX =
+  /\s+(?:pattern\s+drafting\s+tutorial|draping\s+tutorial|sewing\s+steps\s+tutorial|beginner\s+sewing\s+tutorial|sewing\s+tutorial)$/i;
+
+const STOP_WORDS = new Set([
+  'the', 'and', 'for', 'with', 'how', 'make', 'sew', 'sewing', 'tutorial',
+  'pattern', 'drafting', 'draping', 'steps', 'diy', 'beginner', 'friendly',
+  'video', 'guide', 'from', 'scratch', 'full', 'step', 'that', 'this',
+  'easy', 'simple', 'quick', 'learn', 'watch', 'free',
+]);
+
+const GARMENT_FAMILIES: Array<{ id: string; pattern: RegExp }> = [
+  { id: 'skirt', pattern: /\bskirts?\b/i },
+  // Exclude "dress form" (mannequin) so draping tutorials for non-dress garments are not misclassified as dresses
+  { id: 'dress', pattern: /\b(dress|dresses|gown|gowns|sundress|sundresses)\b(?!\s+form\b)/i },
+  { id: 'pants', pattern: /\b(pants|trousers|shorts|jeans|culottes|leggings)\b/i },
+  { id: 'top', pattern: /\b(top|tops|blouse|blouses|shirt|shirts|camisole|bodysuit|tank)\b/i },
+  { id: 'jacket', pattern: /\b(jacket|jackets|coat|coats|blazer|blazers|cardigan|cape)\b/i },
+  { id: 'jumpsuit', pattern: /\b(jumpsuit|jumpsuits|romper|rompers|overalls)\b/i },
+  { id: 'corset', pattern: /\b(corsets?|bustiers?)\b/i },
+];
+
+function decodeHtmlEntities(text: string): string {
+  return text
+    .replace(/&amp;/g, '&')
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;|&#x27;|&apos;/g, "'")
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&#(\d+);/g, (_match, dec) => String.fromCharCode(Number(dec)));
 }
 
-const CURATED_FASHION_VIDEOS: CuratedVideoEntry[] = [
-  // Full Dress Assembly
-  {
-    id: 'kiana_corset_dress',
-    title: 'Making a Dream Ballgown with a Boned Basque Bodice (Start to Finish)',
-    channelTitle: 'Kiana Bonollo',
-    description: 'Complete step by step process of drafting, cutting, boning, and sewing a voluminous basque waist evening dress.',
-    thumbnailUrl: 'https://images.unsplash.com/photo-1518895949257-7621c3c786d7?w=600&auto=format&fit=crop&q=80',
-    category: 'assembly',
-    keywords: ['ballgown', 'corset', 'basque', 'assembly', 'strapless', 'boned', 'dress', 'gown', 'evening'],
-    duration: '28:14',
-    keyTechniques: ['Boning insertion', 'Basque point alignment', 'Full skirt gathering', 'Zipper setting'],
-  },
-  {
-    id: 'closet_historian_bias',
-    title: 'Drafting & Sewing a 1930s Silk Bias Cut Dress with Cowl Neck',
-    channelTitle: 'The Closet Historian',
-    description: 'Watch the entire assembly of a 45-degree true bias gown with draped cowl neckline, stay tape stabilization, and French seams.',
-    thumbnailUrl: 'https://images.unsplash.com/photo-1539109136881-3be0616acf4b?w=600&auto=format&fit=crop&q=80',
-    category: 'assembly',
-    keywords: ['bias', 'slip', 'cowl', 'silk', '1930s', 'assembly', 'charmeuse', 'drape'],
-    duration: '34:40',
-    keyTechniques: ['True 45° bias layout', 'Stay-stitching', 'Gravity hanging', 'Baby hemming'],
-  },
-  {
-    id: 'coolirpa_linen_dress',
-    title: 'DIY Minimalist Architectural Linen Dress with Statement Sleeves',
-    channelTitle: 'Coolirpa',
-    description: 'Full sewing tutorial for a modern structured linen day dress featuring curved lantern sleeves, button placket, and inseam pockets.',
-    thumbnailUrl: 'https://images.unsplash.com/photo-1509631179647-0177331693ae?w=600&auto=format&fit=crop&q=80',
-    category: 'assembly',
-    keywords: ['linen', 'lantern', 'sleeves', 'shirt', 'dress', 'assembly', 'pockets', 'button'],
-    duration: '19:22',
-    keyTechniques: ['Lantern sleeve joinery', 'Collar stand application', 'Clean button placket', 'Flat fell seams'],
-  },
-  {
-    id: 'sew_anastasia_evening',
-    title: 'Sewing a Couture Plunge V-Neck Evening Gown with Illusion Support',
-    channelTitle: 'Sew Anastasia',
-    description: 'How to build an red-carpet evening dress with deep plunge neckline, internal bridge support, and cascading pleated skirt.',
-    thumbnailUrl: 'https://images.unsplash.com/photo-1566174053879-31528523f8ae?w=600&auto=format&fit=crop&q=80',
-    category: 'assembly',
-    keywords: ['plunge', 'v-neck', 'pleated', 'chiffon', 'evening', 'assembly', 'gown', 'illusion'],
-    duration: '24:50',
-    keyTechniques: ['Plunge wire casing', 'Underwire stability', 'Waist stay attachment', 'Chiffon handling'],
-  },
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
 
-  // Pattern Drafting
-  {
-    id: 'zoe_hong_pattern',
-    title: 'Pattern Making 101: How to Draft a Strapless Bustier Bodice with Basque Waist',
-    channelTitle: 'Zoe Hong',
-    description: 'Fashion design professor Zoe Hong breaks down the exact geometric math and contouring dart manipulation for strapless basque bodices.',
-    thumbnailUrl: 'https://images.unsplash.com/photo-1584917865442-de89df76afd3?w=600&auto=format&fit=crop&q=80',
-    category: 'pattern',
-    keywords: ['drafting', 'pattern', 'strapless', 'bustier', 'basque', 'sloper', 'contouring', 'dart'],
-    duration: '18:45',
-    keyTechniques: ['Apex contouring', 'Negative ease calculation', 'Basque curve drop', 'Boning placement marks'],
-  },
-  {
-    id: 'patterncos_bias_draft',
-    title: 'How to Draft a Bias Cut Cowl Neck Pattern from Basic Sloper',
-    channelTitle: 'PatternCos',
-    description: 'Slash and spread technique explained for achieving deep or subtle cowl neck cascades on true 45-degree grainlines.',
-    thumbnailUrl: 'https://images.unsplash.com/photo-1529139574466-a303027c1d8b?w=600&auto=format&fit=crop&q=80',
-    category: 'pattern',
-    keywords: ['bias', 'cowl', 'pattern', 'drafting', 'slash and spread', 'neckline', 'grainline'],
-    duration: '14:20',
-    keyTechniques: ['Slash and spread', 'Grainline angling', 'True bias alignment', 'Facing drafting'],
-  },
-  {
-    id: 'cornelius_lantern_sleeve',
-    title: 'Architectural Sleeve Drafting: How to Draft the 2-Piece Lantern Sleeve',
-    channelTitle: 'Cornelius Quiring',
-    description: 'Transform a standard one-piece sleeve block into an avant-garde volumetric lantern sleeve with curved elbow seams.',
-    thumbnailUrl: 'https://images.unsplash.com/photo-1490481651871-ab68de25d43d?w=600&auto=format&fit=crop&q=80',
-    category: 'pattern',
-    keywords: ['lantern', 'sleeve', 'pattern', 'drafting', 'architectural', 'volume', 'block'],
-    duration: '16:05',
-    keyTechniques: ['Elbow line division', 'Fullness spreading', 'Curve matching', 'Notch alignment'],
-  },
-  {
-    id: 'nick_verreos_skirt',
-    title: 'Pattern Drafting: Full Circle & Box Pleated Ballgown Skirts',
-    channelTitle: 'Nick Verreos',
-    description: 'Project Runway mentor Nick Verreos explains waist circumference radius formulas and box pleat distribution for grand skirts.',
-    thumbnailUrl: 'https://images.unsplash.com/photo-1502716119720-b23a93e5fe1b?w=600&auto=format&fit=crop&q=80',
-    category: 'pattern',
-    keywords: ['circle', 'skirt', 'box pleats', 'pleated', 'ballgown', 'pattern', 'radius', 'formula'],
-    duration: '22:10',
-    keyTechniques: ['Radius math: C / (2*PI)', 'Pleat depth spacing', 'Seam allowance compensation'],
-  },
+function matchesTermWithBoundary(text: string, term: string): boolean {
+  const escaped = escapeRegExp(term);
+  // Match whole word or simple plural/singular form without false substring hits (e.g. "skirt" != "skirted")
+  const singular = escaped.endsWith('s') && escaped.length > 4 ? escaped.slice(0, -1) : escaped;
+  const regex = new RegExp(`\\b(${escaped}|${singular}(?:e?s)?)\\b`, 'i');
+  return regex.test(text);
+}
 
-  // Draping
-  {
-    id: 'evelyn_wood_draping',
-    title: 'Draping on the Dress Form: Strapless Sweetheart Bodice Masterclass',
-    channelTitle: 'Evelyn Wood',
-    description: 'Learn vintage couture draping directly on a padded mannequin using twill tape guidelines, muslin grain, and apex dart pins.',
-    thumbnailUrl: 'https://images.unsplash.com/photo-1489987707025-afc232f7ea0f?w=600&auto=format&fit=crop&q=80',
-    category: 'draping',
-    keywords: ['draping', 'mannequin', 'dress form', 'strapless', 'sweetheart', 'muslin', 'couture'],
-    duration: '21:30',
-    keyTechniques: ['Style tape placement', 'Muslin grain pinning', 'Underbust contouring', 'Trueing the drape'],
-  },
-  {
-    id: 'zoe_hong_cowl_drape',
-    title: 'Draping Fluid Cowls & Bias Swags on the Mannequin',
-    channelTitle: 'Zoe Hong',
-    description: 'How fabric weight and 45-degree suspension govern cowl depth, fold symmetry, and tension release across the chest.',
-    thumbnailUrl: 'https://images.unsplash.com/photo-1558769132-cb1aea458c5e?w=600&auto=format&fit=crop&q=80',
-    category: 'draping',
-    keywords: ['draping', 'cowl', 'bias', 'fluid', 'silk', 'mannequin', 'swag'],
-    duration: '17:15',
-    keyTechniques: ['Pinning on the bias', 'Balancing drape weight', 'Marking fold crests', 'Transfer to paper'],
-  },
-  {
-    id: 'prof_pincushion_drape',
-    title: 'Draping Dramatic Skirt Volume & Architectural Folds',
-    channelTitle: 'Professor Pincushion',
-    description: 'Creating organic cascades, asymmetrical gathers, and sculptural volume on the dress form step by step.',
-    thumbnailUrl: 'https://images.unsplash.com/photo-1445205170230-053b83016050?w=600&auto=format&fit=crop&q=80',
-    category: 'draping',
-    keywords: ['draping', 'skirt', 'volume', 'folds', 'gathers', 'architectural', 'dress form'],
-    duration: '15:40',
-    keyTechniques: ['Gravity tensioning', 'Fold stabilization', 'Anchor stitching', 'Sloper integration'],
-  },
+function detectGarmentFamilies(text: string): string[] {
+  return GARMENT_FAMILIES.filter((family) => family.pattern.test(text)).map((family) => family.id);
+}
 
-  // Sewing / Construction & Foundations
-  {
-    id: 'couture_waist_stay',
-    title: 'Couture Secrets: How to Make & Install an Internal Waist Stay in Any Dress',
-    channelTitle: 'Made to Sew',
-    description: 'Why high-end dresses feel weightless: installing a Petersham ribbon waist stay to anchor skirt weight and prevent slipping.',
-    thumbnailUrl: 'https://images.unsplash.com/photo-1512436991641-6745cdb1723f?w=600&auto=format&fit=crop&q=80',
-    category: 'construction',
-    keywords: ['waist stay', 'petersham', 'grosgrain', 'foundation', 'couture', 'construction', 'hook and eye'],
-    duration: '12:55',
-    keyTechniques: ['Petersham ribbon curving with iron', 'Side seam anchoring', 'Brass hook and eye setting'],
-  },
-  {
-    id: 'horsehair_hem_tutorial',
-    title: 'How to Sew a Crinoline Horsehair Braid Hem Like a Pro (2" and 3")',
-    channelTitle: 'Professor Pincushion',
-    description: 'Master the technique of installing horsehair braid along circular or wavy dress hemlines for immaculate couture bounce.',
-    thumbnailUrl: 'https://images.unsplash.com/photo-1515886657613-9f3515b0c78f?w=600&auto=format&fit=crop&q=80',
-    category: 'construction',
-    keywords: ['horsehair', 'braid', 'hem', 'crinoline', 'stiffening', 'construction', 'sewing', 'finish'],
-    duration: '11:18',
-    keyTechniques: ['Gathering cord adjustment', 'Blind catch stitching', 'Joining braid ends without bulk'],
-  },
-  {
-    id: 'invisible_zip_couture',
-    title: 'Flawless Invisible Zipper Installation with Waist Seam Intersection',
-    channelTitle: 'Made to Sew',
-    description: 'Never get stuck or misalign waist seams again: using wonder tape, stay tape, and special invisible zipper presser feet.',
-    thumbnailUrl: 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=600&auto=format&fit=crop&q=80',
-    category: 'construction',
-    keywords: ['invisible zipper', 'zipper', 'waist seam', 'closure', 'construction', 'sewing', 'technique'],
-    duration: '14:02',
-    keyTechniques: ['Stay-tape interfacing', 'Waist seam match-tack', 'Coil unrolling iron trick', 'Top hook and eye'],
-  },
-  {
-    id: 'spiral_boning_channels',
-    title: 'How to Cut, Cap, and Sew Spiral Steel Boning Channels in a Bustier',
-    channelTitle: 'Sew Anastasia',
-    description: 'Complete guide to cutting spiral steel bones, applying metal end caps, and sewing rigid channels into coutil lining.',
-    thumbnailUrl: 'https://images.unsplash.com/photo-1492707892479-7bc8d5a4ee93?w=600&auto=format&fit=crop&q=80',
-    category: 'construction',
-    keywords: ['boning', 'spiral steel', 'channels', 'corset', 'bustier', 'coutil', 'construction'],
-    duration: '16:45',
-    keyTechniques: ['Pliers cutting', 'U-tip capping', 'Bi-color casing tape', '3/4-inch seam clearance'],
-  },
-  {
-    id: 'french_seams_silk',
-    title: 'Sewing Slippery Silk Charmeuse: Microtex Needles, French Seams & Tissue Paper',
-    channelTitle: 'Evelyn Wood',
-    description: 'The golden rules for sewing delicate silk without puckering, fabric slippage, or needle snags.',
-    thumbnailUrl: 'https://images.unsplash.com/photo-1469334031218-e382a71b716b?w=600&auto=format&fit=crop&q=80',
-    category: 'construction',
-    keywords: ['silk', 'charmeuse', 'french seams', 'tension', 'construction', 'baby hem', 'sewing'],
-    duration: '13:50',
-    keyTechniques: ['Size 60/8 microtex needles', '1/8-inch initial French seam', 'Tissue stabilizer', 'Rotary mat cut'],
-  },
-];
+function buildEffectiveTutorialQuery(
+  cleanQuery: string,
+  category: 'assembly' | 'pattern' | 'draping' | 'construction',
+): string {
+  const normalized = cleanQuery.trim().replace(/\s+/g, ' ');
+  const strippedBase = normalized.replace(TRAILING_CATEGORY_SUFFIX_REGEX, '').trim();
+  const hasExplicitCategorySuffix = strippedBase.length > 0 && strippedBase !== normalized;
+
+  // If the query already ended with one of Atelier's category suffixes (e.g., from a previous tab
+  // or clarification), swap cleanly to the active category suffix instead of stacking suffixes.
+  if (hasExplicitCategorySuffix) {
+    return `${strippedBase} ${CATEGORY_SUFFIX[category]}`.trim();
+  }
+
+  // If the user hasn't included any sewing/tutorial keyword (e.g., "pencil skirt"),
+  // append a sewing suffix matching the selected category so YouTube returns sewing tutorials
+  // for that exact garment rather than unrelated styling/outfit videos.
+  if (!SEWING_INTENT_REGEX.test(normalized)) {
+    return `${normalized} ${CATEGORY_SUFFIX[category]}`.trim();
+  }
+
+  const lower = normalized.toLowerCase();
+  if (category === 'pattern' && !/\b(pattern|draft|drafting|sloper)\b/i.test(lower)) {
+    return `${normalized} pattern drafting`.trim();
+  }
+  if (category === 'draping' && !/\b(drap|draping|dress form|mannequin)\b/i.test(lower)) {
+    return `${normalized} draping`.trim();
+  }
+
+  return normalized;
+}
+
+function extractCoreGarmentTerms(query: string): string[] {
+  return Array.from(
+    new Set(
+      query
+        .toLowerCase()
+        .replace(/[^a-z0-9\s-]/g, ' ')
+        .split(/\s+/)
+        .filter((word) => word.length >= 3 && !STOP_WORDS.has(word)),
+    ),
+  );
+}
+
+function parseIso8601Duration(isoDuration: unknown): { seconds: number; formatted: string } | null {
+  if (typeof isoDuration !== 'string' || !isoDuration) return null;
+  const match = isoDuration.match(/^PT(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)S)?$/i);
+  if (!match) return null;
+
+  const hours = Number(match[1] || 0);
+  const minutes = Number(match[2] || 0);
+  const seconds = Number(match[3] || 0);
+  const totalSeconds = hours * 3600 + minutes * 60 + seconds;
+  if (!Number.isFinite(totalSeconds) || totalSeconds <= 0) return null;
+
+  const paddedSeconds = String(seconds).padStart(2, '0');
+  const formatted =
+    hours > 0
+      ? `${hours}:${String(minutes).padStart(2, '0')}:${paddedSeconds}`
+      : `${minutes}:${paddedSeconds}`;
+
+  return { seconds: totalSeconds, formatted };
+}
+
+async function fetchYouTubeMetadata(
+  videoIds: string[],
+  channelIds: string[],
+  youtubeApiKey: string,
+): Promise<{
+  videoDetails: Map<string, { duration?: string; durationSeconds?: number; viewCount?: number }>;
+  channelDetails: Map<string, { subscriberCount?: number }>;
+}> {
+  const videoDetails = new Map<string, { duration?: string; durationSeconds?: number; viewCount?: number }>();
+  const channelDetails = new Map<string, { subscriberCount?: number }>();
+
+  const uniqueVideoIds = Array.from(new Set(videoIds.filter(Boolean))).slice(0, 15);
+  const uniqueChannelIds = Array.from(new Set(channelIds.filter(Boolean))).slice(0, 15);
+
+  const requests: Promise<void>[] = [];
+
+  if (uniqueVideoIds.length > 0) {
+    const videosUrl = `https://www.googleapis.com/youtube/v3/videos?part=contentDetails,statistics&id=${encodeURIComponent(
+      uniqueVideoIds.join(','),
+    )}&key=${encodeURIComponent(youtubeApiKey)}`;
+
+    requests.push(
+      fetch(videosUrl, { signal: AbortSignal.timeout(8_000) })
+        .then(async (resp) => {
+          if (!resp.ok) return;
+          const payload = await resp.json();
+          if (!Array.isArray(payload.items)) return;
+          for (const item of payload.items) {
+            const id = typeof item?.id === 'string' ? item.id : '';
+            if (!id) continue;
+            const parsedDuration = parseIso8601Duration(item?.contentDetails?.duration);
+            const rawViews = Number(item?.statistics?.viewCount);
+            videoDetails.set(id, {
+              duration: parsedDuration?.formatted,
+              durationSeconds: parsedDuration?.seconds,
+              viewCount: Number.isFinite(rawViews) && rawViews >= 0 ? rawViews : undefined,
+            });
+          }
+        })
+        .catch((err) => {
+          console.warn('YouTube video metadata enrichment failed:', err);
+        }),
+    );
+  }
+
+  if (uniqueChannelIds.length > 0) {
+    const channelsUrl = `https://www.googleapis.com/youtube/v3/channels?part=statistics&id=${encodeURIComponent(
+      uniqueChannelIds.join(','),
+    )}&key=${encodeURIComponent(youtubeApiKey)}`;
+
+    requests.push(
+      fetch(channelsUrl, { signal: AbortSignal.timeout(8_000) })
+        .then(async (resp) => {
+          if (!resp.ok) return;
+          const payload = await resp.json();
+          if (!Array.isArray(payload.items)) return;
+          for (const item of payload.items) {
+            const id = typeof item?.id === 'string' ? item.id : '';
+            if (!id) continue;
+            const hidden = Boolean(item?.statistics?.hiddenSubscriberCount);
+            const rawSubs = Number(item?.statistics?.subscriberCount);
+            if (!hidden && Number.isFinite(rawSubs) && rawSubs >= 0) {
+              channelDetails.set(id, { subscriberCount: rawSubs });
+            }
+          }
+        })
+        .catch((err) => {
+          console.warn('YouTube channel metadata enrichment failed:', err);
+        }),
+    );
+  }
+
+  await Promise.allSettled(requests);
+  return { videoDetails, channelDetails };
+}
 
 /**
  * POST /api/search-tutorials
- * On-Demand Search (Quota Shield): Only executed when user taps category/component.
+ * On-Demand Search (Quota Shield): Executed when user submits a search or switches tutorial type.
  */
 app.post('/api/search-tutorials', tutorialSearchRateLimiter, async (req: Request, res: Response): Promise<void> => {
   try {
-    const { query, category, componentName } = req.body;
+    const { query, category } = req.body ?? {};
     const validCategories = new Set(['assembly', 'pattern', 'draping', 'construction']);
     if (typeof query !== 'string' || !query.trim()) {
       res.status(400).json({ error: 'A tutorial search query is required.' });
@@ -479,59 +742,146 @@ app.post('/api/search-tutorials', tutorialSearchRateLimiter, async (req: Request
       return;
     }
 
-    const cleanQuery = query.trim().slice(0, 240);
+    const cleanQuery = query.trim().replace(/\s+/g, ' ').slice(0, 240);
     const targetCategory = category as 'assembly' | 'pattern' | 'draping' | 'construction';
+    const effectiveQuery = buildEffectiveTutorialQuery(cleanQuery, targetCategory);
+    const coreTerms = extractCoreGarmentTerms(cleanQuery);
+    const requestedFamilies = detectGarmentFamilies(cleanQuery);
 
-    const youtubeApiKey = process.env.YOUTUBE_API_KEY;
+    const youtubeApiKey = getValidYouTubeApiKey();
 
-    // 1. If YouTube API Key is configured in environment, call YouTube Data API v3
-    if (youtubeApiKey && youtubeApiKey !== 'MY_YOUTUBE_API_KEY' && youtubeApiKey.length > 10) {
+    // 1. If a valid YouTube API Key is configured in environment, call YouTube Data API v3
+    if (youtubeApiKey) {
       try {
-        const searchUrl = `https://www.googleapis.com/youtube/v3/search?part=snippet&maxResults=8&q=${encodeURIComponent(
-          cleanQuery
-        )}&type=video&videoEmbeddable=true&key=${youtubeApiKey}`;
+        const searchUrl = `https://www.googleapis.com/youtube/v3/search?part=snippet&maxResults=15&q=${encodeURIComponent(
+          effectiveQuery,
+        )}&type=video&videoEmbeddable=true&relevanceLanguage=en&key=${encodeURIComponent(youtubeApiKey)}`;
 
-        const ytRes = await fetch(searchUrl);
+        const ytRes = await fetch(searchUrl, { signal: AbortSignal.timeout(12_000) });
         if (ytRes.ok) {
           const data = await ytRes.json();
           if (data.items && Array.isArray(data.items) && data.items.length > 0) {
-            const apiVideos = data.items.map((item: any) => {
-              const videoId = item.id?.videoId || item.id;
-              return {
-                id: videoId,
-                title: item.snippet?.title || 'Sewing Tutorial',
-                channelTitle: item.snippet?.channelTitle || 'Fashion Pattern Maker',
-                description: item.snippet?.description || '',
-                thumbnailUrl:
-                  item.snippet?.thumbnails?.high?.url ||
-                  item.snippet?.thumbnails?.medium?.url ||
-                  item.snippet?.thumbnails?.default?.url ||
-                  '',
-                videoUrl: `https://www.youtube.com/watch?v=${videoId}`,
-                embedUrl: `https://www.youtube.com/embed/${videoId}`,
-                category: targetCategory,
-                queryUsed: cleanQuery,
-                publishedAt: item.snippet?.publishedAt,
-                duration: '15-25 min',
-                matchLevel: 'partial',
-                matchedFeatures: cleanQuery
-                  .toLowerCase()
-                  .split(/\s+/)
-                  .filter((term: string) => term.length > 4)
-                  .slice(0, 4),
-                differentFeatures: ['Exact garment details may vary'],
-              };
-            });
+            const relevantEntries = data.items
+              .map((item: any) => {
+                const videoId = String(item.id?.videoId || item.id || '');
+                const channelId = String(item.snippet?.channelId || '');
+                const title = decodeHtmlEntities(String(item.snippet?.title || ''));
+                const description = decodeHtmlEntities(String(item.snippet?.description || ''));
+                const channelTitle = decodeHtmlEntities(String(item.snippet?.channelTitle || 'Sewing Creator'));
+                const haystack = `${title} ${description}`;
+
+                const titleMatchedTerms = coreTerms.filter((term) => matchesTermWithBoundary(title, term));
+                const matchedTerms = coreTerms.filter((term) => matchesTermWithBoundary(haystack, term));
+                const titleFamilies = detectGarmentFamilies(title);
+                const haystackFamilies = detectGarmentFamilies(haystack);
+
+                const matchesRequestedFamily =
+                  requestedFamilies.length === 0 ||
+                  requestedFamilies.some((family) => haystackFamilies.includes(family));
+                const titleMatchesRequestedFamily =
+                  requestedFamilies.length === 0 ||
+                  requestedFamilies.some((family) => titleFamilies.includes(family));
+                const hasConflictingTitleFamily =
+                  requestedFamilies.length > 0 &&
+                  titleFamilies.some((family) => !requestedFamilies.includes(family));
+
+                // Reject videos that don't match the requested primary garment type (e.g., "pencil dress" for "pencil skirt")
+                // or whose title is primarily a different garment type (e.g., "dress" when user searched "pencil skirt").
+                const isRelevant =
+                  Boolean(videoId) &&
+                  matchesRequestedFamily &&
+                  !(hasConflictingTitleFamily && !titleMatchesRequestedFamily) &&
+                  (coreTerms.length === 0 || matchedTerms.length > 0);
+
+                const hasSewingRelevance = SEWING_INTENT_REGEX.test(haystack);
+                const score =
+                  titleMatchedTerms.length * 4 +
+                  matchedTerms.length * 2 +
+                  (titleMatchesRequestedFamily ? 5 : 0) +
+                  (hasSewingRelevance ? 2 : 0) -
+                  (hasConflictingTitleFamily ? 6 : 0);
+
+                return {
+                  isRelevant,
+                  score,
+                  videoId,
+                  channelId,
+                  video: {
+                    id: videoId,
+                    title: title || 'Sewing Tutorial',
+                    channelTitle,
+                    description,
+                    thumbnailUrl:
+                      item.snippet?.thumbnails?.high?.url ||
+                      item.snippet?.thumbnails?.medium?.url ||
+                      item.snippet?.thumbnails?.default?.url ||
+                      '',
+                    videoUrl: `https://www.youtube.com/watch?v=${videoId}`,
+                    embedUrl: `https://www.youtube.com/embed/${videoId}`,
+                    category: targetCategory,
+                    queryUsed: effectiveQuery,
+                    publishedAt: item.snippet?.publishedAt,
+                    matchLevel:
+                      matchedTerms.length >= Math.min(2, coreTerms.length) && titleMatchesRequestedFamily
+                        ? 'exact'
+                        : 'partial',
+                    matchedFeatures: matchedTerms.slice(0, 4),
+                    differentFeatures:
+                      matchedTerms.length < coreTerms.length
+                        ? ['Exact garment details may vary']
+                        : undefined,
+                  },
+                };
+              })
+              .filter((entry: { isRelevant: boolean }) => entry.isRelevant)
+              .sort((a: { score: number }, b: { score: number }) => b.score - a.score)
+              .slice(0, 12);
+
+            const { videoDetails, channelDetails } = await fetchYouTubeMetadata(
+              relevantEntries.map((entry: { videoId: string }) => entry.videoId),
+              relevantEntries.map((entry: { channelId: string }) => entry.channelId),
+              youtubeApiKey,
+            );
+
+            const scoredVideos = relevantEntries.map(
+              (entry: { videoId: string; channelId: string; video: Record<string, unknown> }) => {
+                const vMeta = videoDetails.get(entry.videoId);
+                const cMeta = channelDetails.get(entry.channelId);
+                return {
+                  ...entry.video,
+                  duration: vMeta?.duration,
+                  durationSeconds: vMeta?.durationSeconds,
+                  viewCount: vMeta?.viewCount,
+                  channelSubscriberCount: cMeta?.subscriberCount,
+                };
+              },
+            );
+
+            console.log(
+              `[ATELIER] /api/search-tutorials query="${cleanQuery}" category="${targetCategory}" effectiveQuery="${effectiveQuery}" source=youtube_api count=${scoredVideos.length}`,
+            );
 
             res.json({
-              videos: apiVideos,
+              videos: scoredVideos,
               source: 'youtube_api',
-              quotaShieldNotice: 'Fetched on-demand via YouTube Data API v3 (quota protected).',
+              queryUsed: effectiveQuery,
             });
             return;
           }
+
+          console.log(
+            `[ATELIER] /api/search-tutorials query="${cleanQuery}" category="${targetCategory}" effectiveQuery="${effectiveQuery}" source=youtube_api count=0`,
+          );
+
+          // YouTube API responded cleanly with 0 matching videos
+          res.json({
+            videos: [],
+            source: 'youtube_api',
+            queryUsed: effectiveQuery,
+          });
+          return;
         } else {
-          console.warn(`YouTube API returned status ${ytRes.status}; falling back to couture tutorial index.`);
+          console.warn(`YouTube API returned status ${ytRes.status}; falling back to direct YouTube search link.`);
         }
       } catch (ytErr) {
         console.warn('YouTube API fetch error:', ytErr);
@@ -539,31 +889,31 @@ app.post('/api/search-tutorials', tutorialSearchRateLimiter, async (req: Request
     }
 
     // 2. Honest direct-search fallback
-    // Without YouTube API credentials, do not present unverified sample metadata as real results.
-    const encodedYtSearch = encodeURIComponent(cleanQuery);
+    // Without YouTube API credentials, link directly to YouTube search for the exact garment tutorial query.
+    const encodedYtSearch = encodeURIComponent(effectiveQuery);
     const directSearch = {
       id: `youtube_search_${Date.now()}`,
-      title: `Search YouTube for “${cleanQuery}”`,
+      title: `Search YouTube for “${effectiveQuery}”`,
       channelTitle: 'YouTube results',
-      description: 'Browse real sewing tutorials on YouTube. Exact matches are not guaranteed.',
+      description: `Open YouTube sewing tutorial results matching “${effectiveQuery}”.`,
       thumbnailUrl: '',
       videoUrl: `https://www.youtube.com/results?search_query=${encodedYtSearch}`,
       embedUrl: undefined,
       category: targetCategory,
-      queryUsed: cleanQuery,
+      queryUsed: effectiveQuery,
       matchLevel: 'partial',
-      matchedFeatures: cleanQuery
-        .toLowerCase()
-        .split(/\s+/)
-        .filter((term: string) => term.length > 4)
-        .slice(0, 4),
-      differentFeatures: ['Use the search results to compare actual garment features'],
+      matchedFeatures: coreTerms.slice(0, 4),
+      differentFeatures: ['Compare videos on YouTube to pick the closest match'],
     };
+
+    console.log(
+      `[ATELIER] /api/search-tutorials query="${cleanQuery}" category="${targetCategory}" effectiveQuery="${effectiveQuery}" source=youtube_direct count=1`,
+    );
 
     res.json({
       videos: [directSearch],
       source: 'youtube_direct',
-      quotaShieldNotice: 'YouTube API is not configured. Open real YouTube search results directly.',
+      queryUsed: effectiveQuery,
     });
   } catch (err: any) {
     console.error('Error in /api/search-tutorials:', err);

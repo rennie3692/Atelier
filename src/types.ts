@@ -73,6 +73,9 @@ export interface TutorialVideo {
   category: TutorialCategory;
   queryUsed: string;
   duration?: string;
+  durationSeconds?: number;
+  channelSubscriberCount?: number;
+  viewCount?: number;
   publishedAt?: string;
   keyTechniques?: string[];
   isBookmarked?: boolean;

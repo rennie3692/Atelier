@@ -168,3 +168,59 @@ export function importProjectsJson(jsonStr: string): AtelierProject[] {
   }
   return imported;
 }
+
+const SEARCH_HISTORY_KEY = 'atelier_recent_searches';
+const MAX_RECENT_SEARCHES = 5;
+
+export function loadRecentSearches(): string[] {
+  try {
+    const raw = localStorage.getItem(SEARCH_HISTORY_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    const seen = new Set<string>();
+    const unique: string[] = [];
+    for (const item of parsed) {
+      if (typeof item !== 'string') continue;
+      const trimmed = item.trim();
+      if (!trimmed) continue;
+      const key = trimmed.toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      unique.push(trimmed);
+      if (unique.length >= MAX_RECENT_SEARCHES) break;
+    }
+    return unique;
+  } catch (error) {
+    console.error('Error loading recent searches from localStorage:', error);
+    return [];
+  }
+}
+
+export function addRecentSearch(query: string): string[] {
+  const trimmed = query.trim();
+  const current = loadRecentSearches();
+  if (!trimmed) return current;
+
+  const normalized = trimmed.toLowerCase();
+  const updated = [
+    trimmed,
+    ...current.filter((item) => item.toLowerCase() !== normalized),
+  ].slice(0, MAX_RECENT_SEARCHES);
+
+  try {
+    localStorage.setItem(SEARCH_HISTORY_KEY, JSON.stringify(updated));
+  } catch (error) {
+    console.error('Error saving recent searches to localStorage:', error);
+  }
+  return updated;
+}
+
+export function clearRecentSearches(): void {
+  try {
+    localStorage.removeItem(SEARCH_HISTORY_KEY);
+  } catch (error) {
+    console.error('Error clearing recent searches from localStorage:', error);
+  }
+}
+
